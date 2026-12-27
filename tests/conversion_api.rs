@@ -97,6 +97,29 @@ fn test_html_to_markdown_collapses_table_padding() {
 }
 
 #[test]
+fn test_html_to_markdown_strips_citations_and_attributes() {
+    let html = r##"<html><body><p class="lead" data-x="1">Rust is a language<sup class="reference" id="cite_ref-1"><a href="#cite_note-1">[1]</a></sup> with cargo.</p><!-- a comment --></body></html>"##;
+    let md = html_to_markdown(html, false);
+    assert!(md.contains("Rust is a language"), "got: {}", md);
+    assert!(
+        !md.contains("cite_ref"),
+        "citation marker should be gone: {}",
+        md
+    );
+    assert!(!md.contains("data-x"), "got: {}", md);
+    assert!(!md.contains("class="), "got: {}", md);
+    assert!(!md.contains("a comment"), "got: {}", md);
+}
+
+#[test]
+fn test_html_to_markdown_dedupes_adjacent_lines() {
+    let html =
+        "<html><body><div>Main menu</div><div>Main menu</div><div>Content</div></body></html>";
+    let md = html_to_markdown(html, false);
+    assert_eq!(md.matches("Main menu").count(), 1, "got: {}", md);
+}
+
+#[test]
 fn test_crate_root_reexports() {
     // The crate-root re-exports are part of the public API surface.
     assert!(resolve_user_agent("chrome").contains("Chrome"));

@@ -67,29 +67,78 @@ pub fn clean_html(html: &str) -> String {
     cleaned
 }
 
+/// Remove elements whose opening tag satisfies `predicate`.
+///
+/// Works on the raw HTML with a small tag scanner: it understands nesting of
+/// the same tag, void elements and quoted attribute values, and does not depend
+/// on how a parser would serialize the document (attribute order in serialized
+/// output is not guaranteed to match the source text).
+fn remove_elements_matching(html: &str, predicate: impl Fn(&str, &str) -> bool) -> String {
+    let tag_re =
+        Regex::new(r#"(?s)<(/?)([a-zA-Z][a-zA-Z0-9]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>"#).unwrap();
+    const VOID_ELEMENTS: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr",
+    ];
+
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+    let mut skipping: Option<(String, usize)> = None;
+
+    for caps in tag_re.captures_iter(html) {
+        let whole = caps.get(0).unwrap();
+        let tag = whole.as_str();
+        let closing = caps.get(1).unwrap().as_str() == "/";
+        let name = caps.get(2).unwrap().as_str().to_ascii_lowercase();
+        let self_closing = tag.trim_end_matches('>').trim_end().ends_with('/');
+
+        if skipping.is_some() {
+            let mut ended = false;
+            if let Some((ref skip_name, ref mut depth)) = skipping {
+                if name == *skip_name {
+                    if closing {
+                        *depth -= 1;
+                        ended = *depth == 0;
+                    } else if !self_closing && !VOID_ELEMENTS.contains(&name.as_str()) {
+                        *depth += 1;
+                    }
+                }
+            }
+            if ended {
+                last = whole.end();
+                skipping = None;
+            }
+            continue;
+        }
+
+        if !closing && predicate(tag, &name) {
+            out.push_str(&html[last..whole.start()]);
+            if self_closing || VOID_ELEMENTS.contains(&name.as_str()) {
+                // Void/self-closing element: remove just the tag.
+                last = whole.end();
+            } else {
+                skipping = Some((name, 1));
+            }
+        }
+    }
+
+    if skipping.is_none() {
+        out.push_str(&html[last..]);
+    }
+    // An unterminated skipped element swallows the rest of the document, which
+    // is what a browser would do with the same markup.
+    out
+}
+
 /// Remove entire HTML elements that have `aria-hidden="true"`.
+///
+/// The removal is done with a small tag scanner rather than by parsing and
+/// re-serializing: a parser may emit attributes in a different order than the
+/// source text, which makes substring replacement unreliable.
 pub fn remove_aria_hidden_elements(html: &str) -> String {
-    let document = scraper::Html::parse_document(html);
-    let selector = match scraper::Selector::parse(r#"[aria-hidden="true"]"#) {
-        Ok(s) => s,
-        Err(_) => return html.to_string(),
-    };
-
-    let mut matches: Vec<String> = Vec::new();
-    for element in document.select(&selector) {
-        matches.push(element.html());
-    }
-
-    if matches.is_empty() {
-        return html.to_string();
-    }
-
-    let mut result = html.to_string();
-    for outer_html in &matches {
-        result = result.replacen(outer_html, "", 1);
-    }
-
-    result
+    let aria_hidden =
+        Regex::new(r#"(?i)aria-hidden\s*=\s*("true"|'true'|true)[^a-zA-Z0-9]"#).unwrap();
+    remove_elements_matching(html, |tag, _name| aria_hidden.is_match(tag))
 }
 
 /// Apply `aria-label` as alt text for `<img>` tags that lack an `alt` attribute.
@@ -183,7 +232,10 @@ pub fn render_markdown(html: &str, with_images: bool, extract_body: bool) -> Str
         body = remove_images(&body);
     }
 
-    body = strip_aria_attributes(&body);
+    body = remove_citation_markers(&body);
+    body = remove_html_comments(&body);
+    // Also removes aria-*, so the explicit ARIA stripping step is subsumed.
+    body = strip_presentation_attributes(&body);
 
     // Tidy the Markdown: collapse the cosmetic whitespace that `html2md`
     // emits (most notably the per-cell padding it adds to tables, which can
@@ -234,6 +286,91 @@ fn collapse_spaces(line: &str) -> String {
     out
 }
 
+/// Attributes worth keeping when converting HTML to Markdown.
+///
+/// Everything else (`class`, `id`, `style`, `data-*`, `aria-*`, `rel`, …) only
+/// adds noise to the Markdown output.
+const KEEP_ATTRIBUTES: &[&str] = &[
+    "href", "src", "alt", "title", "colspan", "rowspan", "datetime", "start",
+];
+
+/// Remove citation/reference markers such as Wikipedia's
+/// `<sup class="reference">` elements.
+///
+/// These markers carry large amounts of metadata (Wikipedia attaches `data-mw`
+/// JSON blobs to them) and add noise to the Markdown without contributing to
+/// the readable content. Ordinary `<sup>` usage (exponents, footnotes without
+/// reference classes) is left alone.
+pub fn remove_citation_markers(html: &str) -> String {
+    const CITATION_MARKERS: &[&str] = &["reference", "mw-ref", "cite_ref", "fnref", "citation"];
+    remove_elements_matching(html, |tag, name| {
+        if name != "sup" {
+            return false;
+        }
+        let lower = tag.to_ascii_lowercase();
+        CITATION_MARKERS.iter().any(|marker| lower.contains(marker))
+    })
+}
+
+/// Remove HTML comments (`<!-- ... -->`).
+pub fn remove_html_comments(html: &str) -> String {
+    let re = Regex::new(r"(?s)<!--.*?-->").unwrap();
+    re.replace_all(html, "").to_string()
+}
+
+/// Remove attributes that only add noise to the Markdown output.
+///
+/// Attributes inside tags are filtered against [`KEEP_ATTRIBUTES`]; everything
+/// else (`class`, `id`, `style`, `data-*`, `aria-*`, `rel`, …) is dropped.
+/// Text content is never modified, and quoted attribute values may contain
+/// `>` characters.
+pub fn strip_presentation_attributes(html: &str) -> String {
+    // Matches a tag while respecting quoted attribute values.
+    let tag_re = Regex::new(r#"(?s)<(?:[^>"']|"[^"]*"|'[^']*')*>"#).unwrap();
+    let attr_re =
+        Regex::new(r#"\s+([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap();
+
+    tag_re
+        .replace_all(html, |caps: &regex::Captures| {
+            let tag = caps.get(0).unwrap().as_str();
+            attr_re
+                .replace_all(tag, |attrs: &regex::Captures| {
+                    let name = attrs.get(1).unwrap().as_str().to_ascii_lowercase();
+                    if KEEP_ATTRIBUTES.contains(&name.as_str()) {
+                        attrs.get(0).unwrap().as_str().to_string()
+                    } else {
+                        String::new()
+                    }
+                })
+                .to_string()
+        })
+        .to_string()
+}
+
+/// Would dropping an adjacent duplicate of this line lose information?
+///
+/// Duplicates are only removed for plain prose lines: table rows, list items,
+/// headings and indented code are always kept.
+fn is_dedupe_safe(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('|') || trimmed.starts_with('#') {
+        return false; // tables and headings
+    }
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+        return false; // bullet lists
+    }
+    if trimmed.starts_with(|c: char| c.is_ascii_digit()) && trimmed.contains(". ") {
+        return false; // ordered lists
+    }
+    if line.starts_with("    ") || line.starts_with('\t') {
+        return false; // indented code
+    }
+    true
+}
+
 /// Does this line look like a Markdown table separator row (`|---|---|`)?
 fn is_table_separator(line: &str) -> bool {
     let trimmed = line.trim();
@@ -270,6 +407,7 @@ pub fn tidy_markdown(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut in_fence = false;
     let mut blank_pending = false;
+    let mut last_line: Option<String> = None;
 
     for line in markdown.lines() {
         if line.trim_start().starts_with("```") {
@@ -277,11 +415,13 @@ pub fn tidy_markdown(markdown: &str) -> String {
             out.push_str(line.trim_end());
             out.push('\n');
             blank_pending = false;
+            last_line = None;
             continue;
         }
         if in_fence {
             out.push_str(line);
             out.push('\n');
+            last_line = None;
             continue;
         }
         // Hard line break: keep the line verbatim.
@@ -289,6 +429,7 @@ pub fn tidy_markdown(markdown: &str) -> String {
             out.push_str(line);
             out.push('\n');
             blank_pending = false;
+            last_line = None;
             continue;
         }
         let trimmed = line.trim_end();
@@ -302,16 +443,30 @@ pub fn tidy_markdown(markdown: &str) -> String {
             out.push('\n');
             blank_pending = false;
         }
-        if is_table_separator(trimmed) {
-            out.push_str(&compact_table_separator(trimmed));
+
+        let content = if is_table_separator(trimmed) {
+            compact_table_separator(trimmed)
         } else {
             let indented_code = line.starts_with("    ") || line.starts_with('\t');
             if indented_code {
-                out.push_str(trimmed);
+                trimmed.to_string()
             } else {
-                out.push_str(&collapse_spaces(trimmed));
+                collapse_spaces(trimmed)
             }
+        };
+
+        // Drop adjacent duplicate lines, but only where repetition is almost
+        // certainly boilerplate: never in tables, lists, headings or code.
+        if is_dedupe_safe(&content) {
+            if last_line.as_deref() == Some(content.as_str()) {
+                continue;
+            }
+            last_line = Some(content.clone());
+        } else {
+            last_line = None;
         }
+
+        out.push_str(&content);
         out.push('\n');
     }
 
@@ -471,5 +626,138 @@ mod tests {
             "expected compact output, got {} bytes",
             md.len()
         );
+    }
+
+    #[test]
+    fn test_remove_citation_markers() {
+        let html = r##"<p>Text<sup class="reference" id="cite_ref-1"><a href="#cite_note-1">[1]</a></sup> more</p><p>x<sup>2</sup></p>"##;
+        let result = remove_citation_markers(html);
+        assert!(!result.contains("cite_ref-1"), "got: {}", result);
+        assert!(!result.contains("class=\"reference\""), "got: {}", result);
+        assert!(
+            result.contains("x<sup>2</sup>"),
+            "ordinary <sup> must be kept: {}",
+            result
+        );
+        assert!(result.contains("Text"));
+    }
+
+    #[test]
+    fn test_remove_html_comments() {
+        let html = "<p>a</p><!-- a huge comment --><p>b</p>";
+        let result = remove_html_comments(html);
+        assert!(!result.contains("huge comment"));
+        assert!(result.contains("<p>a</p>") && result.contains("<p>b</p>"));
+    }
+
+    #[test]
+    fn test_strip_presentation_attributes() {
+        let html = r#"<p class="foo" id="bar" style="color:red" data-x="1" aria-hidden="true">Text</p><a href="https://example.com" title="t" rel="nofollow">link</a><img src="a.png" alt="A" class="icon">"#;
+        let result = strip_presentation_attributes(html);
+        assert!(
+            result.contains(r#"href="https://example.com""#),
+            "got: {}",
+            result
+        );
+        assert!(result.contains(r#"title="t""#));
+        assert!(result.contains(r#"src="a.png""#));
+        assert!(result.contains(r#"alt="A""#));
+        assert!(!result.contains("class="), "got: {}", result);
+        assert!(!result.contains("id="), "got: {}", result);
+        assert!(!result.contains("style="), "got: {}", result);
+        assert!(!result.contains("data-x"), "got: {}", result);
+        assert!(!result.contains("aria-hidden"), "got: {}", result);
+        assert!(!result.contains("rel="), "got: {}", result);
+        assert!(result.contains("Text"));
+    }
+
+    #[test]
+    fn test_strip_presentation_attributes_keeps_text_with_equals() {
+        // Text content must never be modified, even if it looks like attributes.
+        let html = r#"<p>Use x="y" here</p>"#;
+        let result = strip_presentation_attributes(html);
+        assert!(result.contains(r#"x="y""#), "got: {}", result);
+    }
+
+    #[test]
+    fn test_strip_presentation_attributes_handles_quoted_gt() {
+        let html = r#"<a href="https://example.com/?a=1>b=2" class="x">link</a>"#;
+        let result = strip_presentation_attributes(html);
+        assert!(
+            result.contains(r#"href="https://example.com/?a=1>b=2""#),
+            "got: {}",
+            result
+        );
+        assert!(!result.contains("class="), "got: {}", result);
+    }
+
+    #[test]
+    fn test_tidy_markdown_dedupes_adjacent_duplicates() {
+        assert_eq!(
+            tidy_markdown("Main menu\nMain menu\nMain menu\nNext\n"),
+            "Main menu\nNext\n"
+        );
+    }
+
+    #[test]
+    fn test_tidy_markdown_dedupe_across_blank_lines() {
+        assert_eq!(
+            tidy_markdown("Main menu\n\n\nMain menu\nNext\n"),
+            "Main menu\n\nNext\n"
+        );
+    }
+
+    #[test]
+    fn test_tidy_markdown_keeps_duplicate_table_rows() {
+        let md = "| a | b |\n|---|---|\n| 1 | 2 |\n| 1 | 2 |\n";
+        let out = tidy_markdown(md);
+        assert_eq!(out.matches("| 1 | 2 |").count(), 2, "got: {}", out);
+    }
+
+    #[test]
+    fn test_tidy_markdown_keeps_duplicate_list_items() {
+        let md = "- one\n- one\n- two\n";
+        let out = tidy_markdown(md);
+        assert_eq!(out.matches("- one").count(), 2, "got: {}", out);
+    }
+
+    #[test]
+    fn test_tidy_markdown_keeps_duplicate_headings() {
+        let md = "## Section\n## Section\n";
+        let out = tidy_markdown(md);
+        assert_eq!(out.matches("## Section").count(), 2, "got: {}", out);
+    }
+
+    #[test]
+    fn test_tidy_markdown_keeps_duplicates_in_fenced_code() {
+        let md = "```text\na\na\n```\n";
+        assert_eq!(tidy_markdown(md), md);
+    }
+
+    #[test]
+    fn test_remove_aria_hidden_with_multiple_attributes() {
+        // Removal must not depend on the order a parser would serialize the
+        // attributes in.
+        let html = r#"<div class="box" id="main" aria-hidden="true" data-x="1"><p>hidden</p></div><p>visible</p>"#;
+        assert_eq!(remove_aria_hidden_elements(html), "<p>visible</p>");
+    }
+
+    #[test]
+    fn test_remove_aria_hidden_nested_same_tag() {
+        let html = r#"<div aria-hidden="true"><div>deep</div></div><p>visible</p>"#;
+        assert_eq!(remove_aria_hidden_elements(html), "<p>visible</p>");
+    }
+
+    #[test]
+    fn test_remove_aria_hidden_void_element() {
+        // A void element is removed as a whole (there is no closing tag).
+        let html = r#"<p>a<img src="x.png" aria-hidden="true">b</p>"#;
+        assert_eq!(remove_aria_hidden_elements(html), "<p>ab</p>");
+    }
+
+    #[test]
+    fn test_remove_citation_markers_with_multiple_attributes() {
+        let html = r##"<p>a<sup id="cite_ref-2" class="reference" data-mw="{&quot;x&quot;}">[2]</sup>b</p>"##;
+        assert_eq!(remove_citation_markers(html), "<p>ab</p>");
     }
 }
