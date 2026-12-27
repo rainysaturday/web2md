@@ -94,12 +94,23 @@ The most-used items are re-exported at the crate root for ergonomic imports:
   programs — including proprietary ones — to link against it, subject to the LGPL relinking
   requirements. This requirement documents the intended usage model for library consumers.
 
+### AC-006-10: Cargo Feature Flags
+- Two features gate the heavy dependencies:
+  - `js` (default) — Boa engine, `ureq`, `uuid`, and the `page` / `js_engine` / `dom_bridge` modules.
+  - `daemon` (default) — actix-web, `serde`, `serde_json`, and the `daemon` module; implies `js`.
+- `web2md = { default-features = false }` builds a minimal library (HTML → Markdown only) without
+  compiling Boa or actix-web; `ConvertConfig::new()` then defaults to `enable_js = false` and an
+  explicit JavaScript request returns `ConvertError::Unsupported`.
+- The CLI still builds in every configuration: `main` uses the actix runtime when `daemon` is
+  enabled and a plain tokio runtime otherwise; daemon flags report an error, and JavaScript flags
+  produce a warning, when their features are compiled out.
+- All four feature configurations (`default`, `--no-default-features`, `js` only, `daemon` only)
+  build without warnings and pass `cargo test`.
+
 ---
 
 ## Out of Scope / Follow-ups
 
-- Feature-gating heavy dependencies (`daemon`/actix-web behind a `daemon` feature, the JS engine
-  behind a `js` feature) so minimal consumers do not pay for Boa.
 - A synchronous (blocking) convenience API on top of the async one.
 - Implementing `Page::simulate_click` / `Page::simulate_fill` (currently stubs).
 - Making the library independent of a specific async runtime.

@@ -176,6 +176,30 @@ re-exported at the crate root (`web2md::Page`, `web2md::ConvertConfig`, …).
 
 See `requirements/006-library-integration-mode.md` for the API contract.
 
+## Cargo features
+
+| Feature | Default | Enables |
+| --- | --- | --- |
+| `js` | on | Boa JavaScript engine and the stateful API (`page`, `js_engine`, `dom_bridge` modules, `Page`, `RenderConfig`). |
+| `daemon` | on | HTTP daemon (`daemon` module: actix-web server and the `client_*` functions). Implies `js`. |
+
+Both features are on by default, so the CLI is unchanged. For a minimal library that only
+converts HTML to Markdown — without compiling Boa or actix-web — disable default features:
+
+```toml
+[dependencies]
+web2md = { version = "...", default-features = false }
+```
+
+In such a build `ConvertConfig::new()` defaults to `enable_js = false`, and explicitly asking
+for JavaScript returns `web2md::ConvertError::Unsupported`. The CLI still builds: `--daemon`
+and the `client` subcommands report that daemon mode is unavailable, and JavaScript flags
+produce a warning instead of being silently ignored.
+
+```sh
+cargo build --no-default-features
+```
+
 ## Testing
 
 ```sh

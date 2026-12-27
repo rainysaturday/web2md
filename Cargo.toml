@@ -4,20 +4,35 @@ version = "0.1.0"
 edition = "2021"
 license = "LGPL-2.1-only"
 
+[features]
+# Default build: full CLI with JavaScript execution and daemon mode.
+default = ["daemon", "js"]
+
+# Embed the Boa JavaScript engine and expose the stateful `Page` API
+# (`page`, `js_engine`, `dom_bridge` modules).
+#
+# Disable default features to get a minimal HTML → Markdown library that
+# does not compile Boa:
+#   web2md = { version = "...", default-features = false }
+js = ["dep:boa_engine", "dep:ureq", "dep:uuid", "dep:log"]
+
+# HTTP daemon mode: the `daemon` module (actix-web server plus the
+# `client_*` helper functions). Implies `js`, because the daemon manages
+# JavaScript-enabled pages.
+daemon = ["dep:actix-web", "dep:serde", "dep:serde_json", "dep:log", "js"]
+
 [dependencies]
 clap = { version = "4.4", features = ["derive"] }
 reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
 html2md = "0.2"
 scraper = "0.18"
 regex = "1"
-boa_engine = "0.21"
-ureq = "3"
-uuid = { version = "1", features = ["v4"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-actix-web = "4"
-actix-web-httpauth = "0.8"
-chrono = { version = "0.4", features = ["serde"] }
-log = "0.4"
 env_logger = "0.10"
+boa_engine = { version = "0.21", optional = true }
+ureq = { version = "3", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+actix-web = { version = "4", optional = true }
+log = { version = "0.4", optional = true }

@@ -1,13 +1,16 @@
-//! Integration tests for the public library API (`web2md::`).
+//! Integration tests for the JavaScript-enabled parts of the public API.
 //!
-//! These tests exercise the crate exactly the way a downstream consumer would:
-//! through the re-exported items at the crate root and the public modules.
+//! Requires the `js` cargo feature (enabled by default); the whole test crate
+//! is compiled out otherwise. See `tests/conversion_api.rs` for the tests that
+//! run in every feature configuration.
+
+#![cfg(feature = "js")]
 
 use std::time::Duration;
 
 use web2md::dom_bridge::DomBridge;
 use web2md::js_engine::JsEngine;
-use web2md::{html_to_markdown, resolve_user_agent, ConvertConfig, Page, PageState, RenderConfig};
+use web2md::{ConvertConfig, Page, PageState, RenderConfig};
 
 fn render_config(enable_js: bool) -> RenderConfig {
     RenderConfig {
@@ -76,6 +79,22 @@ async fn test_page_no_js() {
     let result = page.process().await;
     assert!(result.is_ok());
     assert_eq!(page.state(), PageState::Stable);
+}
+
+#[test]
+fn test_convert_config_to_render_config() {
+    let config = ConvertConfig::new()
+        .with_images(true)
+        .render_timeout(Duration::from_secs(7))
+        .inject_code("var a = 1;")
+        .user_agent("TestBot/1.0");
+    let render_config = config.to_render_config();
+
+    assert!(render_config.enable_js);
+    assert!(render_config.with_images);
+    assert_eq!(render_config.render_timeout, Duration::from_secs(7));
+    assert_eq!(render_config.inject_codes, vec!["var a = 1;".to_string()]);
+    assert_eq!(render_config.user_agent.as_deref(), Some("TestBot/1.0"));
 }
 
 // --- Page + DOM bridge interaction ----------------------------------------
@@ -213,58 +232,7 @@ async fn test_js_inline_scripts_executed_during_process() {
     );
 }
 
-// --- High-level conversion API --------------------------------------------
-
-#[test]
-fn test_html_to_markdown_without_js() {
-    let markdown = html_to_markdown(
-        "<html><body><h1>Title</h1><p>Some <b>bold</b> text</p><script>var x = 1;</script></body></html>",
-        false,
-    );
-    assert!(markdown.contains("Title"));
-    assert!(markdown.contains("bold"));
-    assert!(!markdown.contains("var x = 1;"));
-}
-
-#[test]
-fn test_convert_config_builder() {
-    let config = ConvertConfig::new()
-        .without_js()
-        .with_images(true)
-        .render_timeout(Duration::from_secs(7))
-        .quiet_period(Duration::from_millis(50))
-        .fetch_external_scripts(false)
-        .inject_code("var a = 1;")
-        .user_agent("TestBot/1.0");
-
-    assert!(!config.enable_js);
-    assert!(config.with_images);
-    assert_eq!(config.render_timeout, Duration::from_secs(7));
-    assert_eq!(config.quiet_period, Duration::from_millis(50));
-    assert!(!config.fetch_external_scripts);
-    assert_eq!(config.inject_codes, vec!["var a = 1;".to_string()]);
-    assert_eq!(config.user_agent.as_deref(), Some("TestBot/1.0"));
-
-    let render_config = config.to_render_config();
-    assert!(!render_config.enable_js);
-    assert!(render_config.with_images);
-    assert_eq!(render_config.render_timeout, Duration::from_secs(7));
-}
-
-#[tokio::test]
-async fn test_convert_html_without_js() {
-    let config = ConvertConfig::new().without_js();
-    let markdown = web2md::convert_html(
-        "<html><body><h2>Heading</h2><p>Body text</p></body></html>",
-        "http://example.com",
-        &config,
-    )
-    .await
-    .unwrap();
-
-    assert!(markdown.contains("Heading"));
-    assert!(markdown.contains("Body text"));
-}
+// --- High-level conversion API with JavaScript -----------------------------
 
 #[tokio::test]
 async fn test_convert_html_with_js() {
@@ -286,13 +254,4 @@ async fn test_convert_html_with_js() {
         "Expected JS-modified content in Markdown, got: {}",
         markdown
     );
-}
-
-#[test]
-fn test_crate_root_reexports() {
-    // The crate-root re-exports are part of the public API surface.
-    assert!(resolve_user_agent("chrome").contains("Chrome"));
-    let _ = web2md::user_agent_presets();
-    let _ = web2md::UA_PRESETS;
-    let _: fn(&str, bool) -> String = html_to_markdown;
 }

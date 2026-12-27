@@ -165,8 +165,9 @@ pub fn strip_aria_attributes(html: &str) -> String {
 /// * `with_images` — keep `<img>` tags in the output.
 /// * `extract_body` — reduce the document to its `<body>` contents first.
 ///
-/// This is the single canonical cleaning pipeline; both [`crate::Page`] and
-/// [`crate::convert::html_to_markdown`] build on it.
+/// This is the single canonical cleaning pipeline; both `Page::to_markdown`
+/// (requires the `js` feature) and [`crate::convert::html_to_markdown`]
+/// build on it.
 pub fn render_markdown(html: &str, with_images: bool, extract_body: bool) -> String {
     let mut body = if extract_body {
         extract_body_html(html)

@@ -15,12 +15,14 @@
 //! ```
 //!
 //! For stateful use (re-rendering, evaluating JavaScript, simulating clicks)
-//! use [`crate::Page`] directly, or the [`crate::daemon`] client functions.
+//! use `Page` directly (requires the `js` feature), or the `daemon` client
+//! functions (requires the `daemon` feature).
 
 use std::fmt;
 use std::time::Duration;
 
 use crate::html;
+#[cfg(feature = "js")]
 use crate::page::{Page, RenderConfig};
 
 /// Options controlling a single HTML → Markdown conversion.
@@ -50,7 +52,8 @@ pub struct ConvertConfig {
 impl Default for ConvertConfig {
     fn default() -> Self {
         Self {
-            enable_js: true,
+            // JavaScript is only on by default when the engine is compiled in.
+            enable_js: cfg!(feature = "js"),
             with_images: false,
             render_now: false,
             render_timeout: Duration::from_secs(30),
@@ -130,6 +133,9 @@ impl ConvertConfig {
     }
 
     /// Build the [`RenderConfig`] used by the page lifecycle.
+    ///
+    /// Only available with the `js` feature, which provides [`RenderConfig`].
+    #[cfg(feature = "js")]
     pub fn to_render_config(&self) -> RenderConfig {
         RenderConfig {
             render_timeout: self.render_timeout,
@@ -153,6 +159,10 @@ pub enum ConvertError {
     Io(std::io::Error),
     /// The render lifecycle failed.
     Render(String),
+    /// A requested capability is not compiled in (missing cargo feature).
+    ///
+    /// The value is the name of the cargo feature that provides it.
+    Unsupported(&'static str),
 }
 
 impl fmt::Display for ConvertError {
@@ -161,6 +171,11 @@ impl fmt::Display for ConvertError {
             ConvertError::Http(e) => write!(f, "HTTP request failed: {}", e),
             ConvertError::Io(e) => write!(f, "I/O error: {}", e),
             ConvertError::Render(e) => write!(f, "render failed: {}", e),
+            ConvertError::Unsupported(feature) => write!(
+                f,
+                "this capability requires the `{}` cargo feature, which is not enabled in this build",
+                feature
+            ),
         }
     }
 }
@@ -170,7 +185,7 @@ impl std::error::Error for ConvertError {
         match self {
             ConvertError::Http(e) => Some(e),
             ConvertError::Io(e) => Some(e),
-            ConvertError::Render(_) => None,
+            ConvertError::Render(_) | ConvertError::Unsupported(_) => None,
         }
     }
 }
@@ -216,28 +231,45 @@ pub fn html_to_markdown(html: &str, with_images: bool) -> String {
 /// lifecycle (inline scripts, timers, external scripts, stabilization) before
 /// conversion. `url` is used to resolve relative script URLs and as the page
 /// identifier.
+///
+/// JavaScript execution requires the `js` cargo feature; without it,
+/// `enable_js = true` returns [`ConvertError::Unsupported`].
 pub async fn convert_html(
     html: &str,
     url: &str,
     config: &ConvertConfig,
 ) -> Result<String, ConvertError> {
-    if !config.enable_js {
+    #[cfg(not(feature = "js"))]
+    {
+        // Without the `js` feature there is no JavaScript engine at all, so
+        // the page URL is only needed for script resolution.
+        let _ = url;
+        if config.enable_js {
+            return Err(ConvertError::Unsupported("js"));
+        }
         return Ok(html_to_markdown(html, config.with_images));
     }
 
-    let mut page = Page::new(url.to_string(), html.to_string(), config.to_render_config());
+    #[cfg(feature = "js")]
+    {
+        if !config.enable_js {
+            return Ok(html_to_markdown(html, config.with_images));
+        }
 
-    if config.fetch_external_scripts {
-        let _ = page.fetch_external_scripts().await;
+        let mut page = Page::new(url.to_string(), html.to_string(), config.to_render_config());
+
+        if config.fetch_external_scripts {
+            let _ = page.fetch_external_scripts().await;
+        }
+
+        if config.render_now {
+            let _ = page.render_now();
+        } else {
+            page.process().await.map_err(ConvertError::Render)?;
+        }
+
+        Ok(page.to_markdown())
     }
-
-    if config.render_now {
-        let _ = page.render_now();
-    } else {
-        page.process().await.map_err(ConvertError::Render)?;
-    }
-
-    Ok(page.to_markdown())
 }
 
 /// Fetch a URL and convert the page to Markdown.

@@ -3,6 +3,10 @@
 //! The CLI is a thin wrapper around the library crate: fetching, JavaScript
 //! execution, page lifecycle management and HTML → Markdown conversion all
 //! live in `web2md::`. This file only parses arguments and handles output.
+//!
+//! Daemon support and JavaScript execution are cargo features (`daemon` and
+//! `js`, both on by default); when they are compiled out, the corresponding
+//! flags are accepted but report an error instead of doing nothing.
 
 use clap::{Parser, Subcommand};
 use std::fs::File;
@@ -11,7 +15,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use web2md::convert::{convert_url, ConvertConfig};
-use web2md::{daemon, resolve_user_agent};
+#[cfg(feature = "daemon")]
+use web2md::daemon;
+use web2md::resolve_user_agent;
 
 // ============================================================
 // CLI Argument Parsing
@@ -181,20 +187,22 @@ enum ClientCommand {
 }
 
 // ============================================================
-// Main
+// Daemon support (cargo feature `daemon`)
 // ============================================================
 
-#[actix_web::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Cli::parse();
+/// Report that daemon mode was requested from a build without the feature.
+#[cfg(not(feature = "daemon"))]
+fn daemon_unavailable() -> ! {
+    eprintln!(
+        "error: daemon mode is not available in this build \
+         (web2md was built without the `daemon` cargo feature)"
+    );
+    std::process::exit(2);
+}
 
-    // Initialize logging
-    if args.daemon || args.command.is_some() {
-        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    }
-
-    // --- Handle subcommands ---
-
+/// Handle the `daemon` / `client` subcommands. Returns `true` when handled.
+#[cfg(feature = "daemon")]
+async fn handle_subcommand(args: &Cli) -> Result<bool, Box<dyn std::error::Error>> {
     match &args.command {
         Some(Command::Daemon {
             port,
@@ -204,7 +212,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }) => {
             // Daemon subcommand
             let listen_port = port.or(args.daemon_port);
-            let socket_path = socket.clone().or(args.daemon_socket);
+            let socket_path = socket.clone().or_else(|| args.daemon_socket.clone());
             let is_background = *background || args.daemon_background;
 
             if let Some(_log_path) = log_file.clone().or(args.daemon_log_file.clone()) {
@@ -213,7 +221,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             daemon::start_daemon(listen_port, socket_path, is_background).await?;
-            return Ok(());
+            return Ok(true);
         }
         Some(Command::Client { client_command }) => {
             let daemon_url = args
@@ -269,24 +277,100 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Err(e) => eprintln!("Error: {}", e),
                     }
                 }
-                ClientCommand::Health => {
-                    match daemon::client_health(&daemon_url).await {
-                        Ok(response) => println!("{}", response),
-                        Err(e) => eprintln!("Error: {}", e),
-                    }
-                }
+                ClientCommand::Health => match daemon::client_health(&daemon_url).await {
+                    Ok(response) => println!("{}", response),
+                    Err(e) => eprintln!("Error: {}", e),
+                },
             }
-            return Ok(());
+            return Ok(true);
         }
         None => {
             // No subcommand, proceed with normal mode
         }
     }
+    Ok(false)
+}
+
+/// Handle the `daemon` / `client` subcommands when the feature is disabled.
+#[cfg(not(feature = "daemon"))]
+async fn handle_subcommand(args: &Cli) -> Result<bool, Box<dyn std::error::Error>> {
+    if args.command.is_some() {
+        daemon_unavailable();
+    }
+    Ok(false)
+}
+
+/// Start the daemon when requested via flags. Returns `true` when started.
+#[cfg(feature = "daemon")]
+async fn start_daemon_if_requested(args: &Cli) -> Result<bool, Box<dyn std::error::Error>> {
+    if args.daemon {
+        daemon::start_daemon(
+            args.daemon_port,
+            args.daemon_socket.clone(),
+            args.daemon_background,
+        )
+        .await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Start the daemon when requested via flags (feature disabled).
+#[cfg(not(feature = "daemon"))]
+async fn start_daemon_if_requested(args: &Cli) -> Result<bool, Box<dyn std::error::Error>> {
+    if args.daemon {
+        daemon_unavailable();
+    }
+    Ok(false)
+}
+
+// ============================================================
+// Conversion configuration
+// ============================================================
+
+/// Translate CLI flags into the library's conversion configuration.
+fn convert_config(args: &Cli) -> ConvertConfig {
+    let config = ConvertConfig {
+        enable_js: !args.disable_js,
+        with_images: args.with_images,
+        render_now: args.render_now,
+        render_timeout: Duration::from_secs(args.render_timeout.unwrap_or(30)),
+        quiet_period: Duration::from_millis(args.quiet_period.unwrap_or(100)),
+        fetch_external_scripts: !args.no_external_scripts,
+        inject_scripts: args.inject_scripts.clone(),
+        inject_codes: args.inject_codes.clone(),
+        user_agent: args.user_agent.as_deref().map(resolve_user_agent),
+    };
+
+    // A build without the `js` feature can only perform static conversion.
+    #[cfg(not(feature = "js"))]
+    let config = ConvertConfig {
+        enable_js: false,
+        ..config
+    };
+
+    config
+}
+
+// ============================================================
+// Main
+// ============================================================
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Cli::parse();
+
+    // Initialize logging
+    if args.daemon || args.command.is_some() {
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    }
+
+    // --- Handle subcommands ---
+    if handle_subcommand(&args).await? {
+        return Ok(());
+    }
 
     // --- Daemon mode (via flags) ---
-
-    if args.daemon {
-        daemon::start_daemon(args.daemon_port, args.daemon_socket, args.daemon_background).await?;
+    if start_daemon_if_requested(&args).await? {
         return Ok(());
     }
 
@@ -300,20 +384,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    // Translate CLI flags into the library's conversion configuration.
-    let config = ConvertConfig {
-        enable_js: !args.disable_js,
-        with_images: args.with_images,
-        render_now: args.render_now,
-        render_timeout: Duration::from_secs(args.render_timeout.unwrap_or(30)),
-        quiet_period: Duration::from_millis(args.quiet_period.unwrap_or(100)),
-        fetch_external_scripts: !args.no_external_scripts,
-        inject_scripts: args.inject_scripts.clone(),
-        inject_codes: args.inject_codes.clone(),
-        user_agent: args.user_agent.as_deref().map(resolve_user_agent),
-    };
+    #[cfg(not(feature = "js"))]
+    if !args.disable_js {
+        eprintln!(
+            "warning: JavaScript execution is not available in this build \
+             (web2md was built without the `js` cargo feature); converting without JavaScript."
+        );
+    }
 
-    let markdown = convert_url(&url, &config).await?;
+    let markdown = convert_url(&url, &convert_config(&args)).await?;
 
     // Output to file or stdout
     if let Some(output_path) = args.output {
@@ -324,4 +403,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+// actix-web provides the async runtime the daemon needs; without the
+// `daemon` feature a plain tokio runtime is sufficient.
+#[cfg(feature = "daemon")]
+#[actix_web::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    run().await
+}
+
+#[cfg(not(feature = "daemon"))]
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    run().await
 }

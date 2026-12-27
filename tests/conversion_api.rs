@@ -1,0 +1,89 @@
+//! Integration tests for the feature-independent parts of the public API.
+//!
+//! These tests run in every feature configuration: the default build, a build
+//! with only `js`, and a minimal `--no-default-features` build.
+
+use std::time::Duration;
+
+use web2md::{html_to_markdown, resolve_user_agent, ConvertConfig};
+
+#[test]
+fn test_html_to_markdown_without_js() {
+    let markdown = html_to_markdown(
+        "<html><body><h1>Title</h1><p>Some <b>bold</b> text</p><script>var x = 1;</script></body></html>",
+        false,
+    );
+    assert!(markdown.contains("Title"));
+    assert!(markdown.contains("bold"));
+    assert!(!markdown.contains("var x = 1;"));
+}
+
+#[test]
+fn test_convert_config_builder() {
+    let config = ConvertConfig::new()
+        .without_js()
+        .with_images(true)
+        .render_timeout(Duration::from_secs(7))
+        .quiet_period(Duration::from_millis(50))
+        .fetch_external_scripts(false)
+        .inject_code("var a = 1;")
+        .user_agent("TestBot/1.0");
+
+    assert!(!config.enable_js);
+    assert!(config.with_images);
+    assert_eq!(config.render_timeout, Duration::from_secs(7));
+    assert_eq!(config.quiet_period, Duration::from_millis(50));
+    assert!(!config.fetch_external_scripts);
+    assert_eq!(config.inject_codes, vec!["var a = 1;".to_string()]);
+    assert_eq!(config.user_agent.as_deref(), Some("TestBot/1.0"));
+}
+
+#[test]
+fn test_default_config_respects_js_feature() {
+    // JavaScript is enabled by default only when the engine is compiled in.
+    assert_eq!(ConvertConfig::new().enable_js, cfg!(feature = "js"));
+    assert!(!ConvertConfig::new().without_js().enable_js);
+    assert!(ConvertConfig::new().enable_js(true).enable_js);
+}
+
+#[tokio::test]
+async fn test_convert_html_without_js() {
+    let config = ConvertConfig::new().without_js();
+    let markdown = web2md::convert_html(
+        "<html><body><h2>Heading</h2><p>Body text</p></body></html>",
+        "http://example.com",
+        &config,
+    )
+    .await
+    .unwrap();
+
+    assert!(markdown.contains("Heading"));
+    assert!(markdown.contains("Body text"));
+}
+
+#[cfg(not(feature = "js"))]
+#[tokio::test]
+async fn test_convert_html_without_js_feature_reports_unsupported() {
+    // Asking for JavaScript in a build without the `js` feature is an error,
+    // not a silent fallback.
+    let config = ConvertConfig::new().enable_js(true);
+    let err = web2md::convert_html(
+        "<html><body><p>Hi</p></body></html>",
+        "http://example.com",
+        &config,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, web2md::ConvertError::Unsupported("js")));
+    assert!(err.to_string().contains("`js`"));
+}
+
+#[test]
+fn test_crate_root_reexports() {
+    // The crate-root re-exports are part of the public API surface.
+    assert!(resolve_user_agent("chrome").contains("Chrome"));
+    let _ = web2md::user_agent_presets();
+    let _ = web2md::UA_PRESETS;
+    let _: fn(&str, bool) -> String = html_to_markdown;
+}
