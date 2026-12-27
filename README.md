@@ -1,7 +1,9 @@
 # web2md
 
-`web2md` is a small Rust-based CLI tool that downloads a webpage and converts the HTML into
-Markdown, making it easy to get a minimal, readable representation of a page from the command line.
+`web2md` is a small Rust-based tool that downloads a webpage and converts the HTML into
+Markdown, making it easy to get a minimal, readable representation of a page from the command
+line. It is both a CLI and a library crate, so the same conversion pipeline can be embedded in
+other Rust programs.
 
 Beyond simple fetching, it embeds a JavaScript engine (via [Boa](https://github.com/boa-dev/Boa))
 so that pages are rendered the way a browser would render them: scripts run, DOM changes are
@@ -139,15 +141,63 @@ The daemon exposes a small REST API on `127.0.0.1` (default port `8765`):
 | `POST` | `/page/{id}/click` | Click an element (CSS selector) |
 | `POST` | `/page/{id}/fill` | Fill an input field |
 
+## Library usage
+
+The crate is also a library, so the same pipeline can be embedded in another Rust program:
+
+```toml
+[dependencies]
+web2md = { path = "../web2md" }
+tokio = { version = "1", features = ["full"] }
+```
+
+```rust
+use web2md::convert::{convert_url, ConvertConfig};
+
+#[tokio::main]
+async fn main() -> Result<(), web2md::ConvertError> {
+    let markdown = convert_url("https://example.com", &ConvertConfig::new().without_js()).await?;
+    println!("{}", markdown);
+    Ok(())
+}
+```
+
+Three API layers are available:
+
+| Layer | API |
+| --- | --- |
+| One-shot conversion | `convert_url`, `convert_html`, `fetch_html`, `html_to_markdown`, `ConvertConfig`, `ConvertError` |
+| Stateful pages | `Page`, `PageState`, `RenderConfig` (`process`, `render_now`, `eval_js`, `execute_js`, `to_markdown`, …) |
+| HTTP | `daemon::start_daemon` and the `daemon::client_*` functions |
+
+Lower-level building blocks are public as well: `web2md::html` (the cleaning pipeline),
+`web2md::js_engine`, `web2md::dom_bridge`, and `web2md::user_agent`. Most-used items are also
+re-exported at the crate root (`web2md::Page`, `web2md::ConvertConfig`, …).
+
+See `requirements/006-library-integration-mode.md` for the API contract.
+
+## Testing
+
+```sh
+cargo test            # unit tests + integration tests in tests/
+cargo test --doc      # documentation examples
+```
+
 ## Project layout
 
 ```
 src/
-├── main.rs        # CLI parsing, simple mode, subcommand dispatch
+├── lib.rs         # library crate root: public modules and re-exports
+├── main.rs        # thin CLI wrapper (argument parsing, output handling)
+├── convert.rs     # one-shot conversion API (ConvertConfig, convert_url, …)
+├── html.rs        # HTML cleaning pipeline and Markdown conversion helpers
 ├── page.rs        # Page fetching and render lifecycle management
 ├── js_engine.rs   # Boa-based JavaScript runtime integration
 ├── dom_bridge.rs  # JS runtime ↔ HTML document bridge
+├── user_agent.rs  # user-agent presets and resolution
 └── daemon.rs      # Daemon HTTP server (actix-web) and client functions
+tests/
+└── library_api.rs # integration tests written against the public API
 requirements/      # Requirement specifications for major features
 ```
 

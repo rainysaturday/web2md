@@ -1,5 +1,7 @@
 use crate::dom_bridge::DomBridge;
+use crate::html::render_markdown;
 use crate::js_engine::JsEngine;
+use regex::Regex;
 use std::time::{Duration, Instant};
 
 /// The state of a page in its render lifecycle.
@@ -387,38 +389,12 @@ impl Page {
     }
 
     /// Get the current Markdown output from the HTML.
+    ///
+    /// Uses the shared cleaning pipeline from [`crate::html`]. When JavaScript
+    /// was disabled the raw source is reduced to its `<body>` contents first,
+    /// mirroring the CLI's non-JS mode.
     pub fn to_markdown(&self) -> String {
-        let mut body_html = self.html.clone();
-
-        // If JS is not enabled, use the existing cleaning pipeline
-        if !self.config.enable_js {
-            // Extract body content
-            let document = scraper::Html::parse_document(&body_html);
-            let body_selector = scraper::Selector::parse("body").unwrap();
-            if let Some(body) = document.select(&body_selector).next() {
-                body_html = body.html();
-            }
-        }
-
-        // Clean HTML
-        let cleaned = clean_html(&body_html);
-
-        // ARIA support
-        let cleaned = remove_aria_hidden_elements(&cleaned);
-        let cleaned = apply_aria_labels_to_images(&cleaned);
-
-        // Remove images if not configured
-        let cleaned = if !self.config.with_images {
-            remove_images(&cleaned)
-        } else {
-            cleaned
-        };
-
-        // Strip ARIA attributes
-        let cleaned = strip_aria_attributes(&cleaned);
-
-        // Convert to Markdown
-        html2md::parse_html(&cleaned)
+        render_markdown(&self.html, self.config.with_images, !self.config.enable_js)
     }
 
     // --- Getters ---
@@ -487,144 +463,6 @@ impl Drop for Page {
     }
 }
 
-// Helper functions from main.rs, duplicated here for page module use
-use regex::Regex;
-
-#[allow(dead_code)]
-fn extract_body_html(html: &str) -> String {
-    let document = scraper::Html::parse_document(html);
-    let body_selector = scraper::Selector::parse("body").unwrap();
-    if let Some(body) = document.select(&body_selector).next() {
-        body.html()
-    } else {
-        html.to_string()
-    }
-}
-
-fn remove_images(html: &str) -> String {
-    let re = Regex::new(r"<img[^>]*>").unwrap();
-    re.replace_all(html, "").to_string()
-}
-
-fn clean_html(html: &str) -> String {
-    let mut cleaned = html.to_string();
-
-    let script_re = Regex::new(r"(?s)<script[^>]*>.*?</script>").unwrap();
-    cleaned = script_re.replace_all(&cleaned, "").to_string();
-
-    let style_re = Regex::new(r"(?s)<style[^>]*>.*?</style>").unwrap();
-    cleaned = style_re.replace_all(&cleaned, "").to_string();
-
-    let noscript_re = Regex::new(r"(?s)<noscript[^>]*>.*?</noscript>").unwrap();
-    cleaned = noscript_re.replace_all(&cleaned, "").to_string();
-
-    let event_re = Regex::new(r#"\s+on\w+\s*=\s*["'][^"']*["']"#).unwrap();
-    cleaned = event_re.replace_all(&cleaned, "").to_string();
-
-    let style_attr_re = Regex::new(r#"\s+style\s*=\s*["'][^"']*["']"#).unwrap();
-    cleaned = style_attr_re.replace_all(&cleaned, "").to_string();
-
-    let css_def_re = Regex::new(r"\.[a-zA-Z_][a-zA-Z0-9_-]*\s*\{[^}]*\}").unwrap();
-    cleaned = css_def_re.replace_all(&cleaned, "").to_string();
-
-    let window_re =
-        Regex::new(r"window\.[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\};?")
-            .unwrap();
-    cleaned = window_re.replace_all(&cleaned, "").to_string();
-
-    let css_start_re = Regex::new(r"^\s*\.[a-zA-Z_][a-zA-Z0-9_-]*\s*\{[^}]*\}\s*").unwrap();
-    cleaned = css_start_re.replace_all(&cleaned, "").to_string();
-
-    cleaned
-}
-
-fn remove_aria_hidden_elements(html: &str) -> String {
-    let document = scraper::Html::parse_document(html);
-    let selector = match scraper::Selector::parse(r#"[aria-hidden="true"]"#) {
-        Ok(s) => s,
-        Err(_) => return html.to_string(),
-    };
-
-    let mut matches: Vec<String> = Vec::new();
-    for element in document.select(&selector) {
-        matches.push(element.html());
-    }
-
-    if matches.is_empty() {
-        return html.to_string();
-    }
-
-    let mut result = html.to_string();
-    for outer_html in &matches {
-        result = result.replacen(outer_html, "", 1);
-    }
-
-    result
-}
-
-fn apply_aria_labels_to_images(html: &str) -> String {
-    let mut result = String::new();
-    let mut pos = 0;
-    let s = html;
-
-    let img_re = Regex::new(r"<img\b[^>]*>").unwrap();
-    let aria_label_re =
-        Regex::new(r#"\s+aria-label\s*=\s*"([^"]*)"|aria-label\s*=\s*'([^']*)'"#).unwrap();
-    let alt_check_re = Regex::new(r"\s+alt\s*=\s*").unwrap();
-
-    while let Some(m) = img_re.find(&s[pos..]) {
-        let abs_start = pos + m.start();
-        let abs_end = pos + m.end();
-
-        result.push_str(&s[pos..abs_start]);
-
-        let img_tag = &s[abs_start..abs_end];
-        let has_alt = alt_check_re.is_match(img_tag);
-
-        if !has_alt {
-            if let Some(caps) = aria_label_re.captures(img_tag) {
-                let label_value = caps
-                    .get(1)
-                    .or_else(|| caps.get(2))
-                    .map(|m| m.as_str())
-                    .unwrap_or("");
-
-                if !label_value.is_empty() {
-                    let after_img = 4;
-                    let modified = format!(
-                        "{} alt=\"{}\"{}",
-                        &img_tag[..after_img],
-                        label_value.replace('"', "&quot;"),
-                        &img_tag[after_img..]
-                    );
-                    result.push_str(&modified);
-                } else {
-                    result.push_str(img_tag);
-                }
-            } else {
-                result.push_str(img_tag);
-            }
-        } else {
-            result.push_str(img_tag);
-        }
-
-        pos = abs_end;
-    }
-
-    result.push_str(&s[pos..]);
-    result
-}
-
-fn strip_aria_attributes(html: &str) -> String {
-    let re_double =
-        Regex::new(r#"\s+aria-[a-zA-Z_][a-zA-Z0-9_-]*\s*=\s*"(?:[^"\\]|\\.)*""#).unwrap();
-    let re_single =
-        Regex::new(r#"\s+aria-[a-zA-Z_][a-zA-Z0-9_-]*\s*=\s*'(?:[^'\\]|\\.)*'"#).unwrap();
-
-    let mut result = re_double.replace_all(html, "").to_string();
-    result = re_single.replace_all(&result, "").to_string();
-    result
-}
 
 #[cfg(test)]
 mod tests {
