@@ -153,5 +153,7 @@ requirements/      # Requirement specifications for major features
 
 ## License
 
-This project is licensed under the [GNU General Public License v2.0](LICENSE)
-(`GPL-2.0-only`).
+This project is licensed under the [GNU Lesser General Public License v2.1](LICENSE)
+(`LGPL-2.1-only`). You may link to `web2md` from other programs, including proprietary ones,
+provided you comply with the LGPL (notably the requirement to let users relink a modified
+copy of this library).
