@@ -120,6 +120,23 @@ fn test_html_to_markdown_dedupes_adjacent_lines() {
 }
 
 #[test]
+fn test_html_to_markdown_preserves_in_page_anchors() {
+    let html = r##"<html><body><a name="top"></a><h2 id="sec">Section</h2><p><a href="#sec">jump</a> <a href="#top">top</a></p></body></html>"##;
+    let md = html_to_markdown(html, false);
+    assert!(md.contains("[jump](#sec)"), "got: {}", md);
+    assert!(
+        md.contains("<a name=\"sec\"></a>"),
+        "anchor missing: {}",
+        md
+    );
+    assert!(
+        md.contains("<a name=\"top\"></a>"),
+        "anchor missing: {}",
+        md
+    );
+}
+
+#[test]
 fn test_crate_root_reexports() {
     // The crate-root re-exports are part of the public API surface.
     assert!(resolve_user_agent("chrome").contains("Chrome"));

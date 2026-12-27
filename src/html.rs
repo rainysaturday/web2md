@@ -236,6 +236,7 @@ pub fn render_markdown(html: &str, with_images: bool, extract_body: bool) -> Str
     body = remove_html_comments(&body);
     // Also removes aria-*, so the explicit ARIA stripping step is subsumed.
     body = strip_presentation_attributes(&body);
+    body = insert_anchor_anchors(&body);
 
     // Tidy the Markdown: collapse the cosmetic whitespace that `html2md`
     // emits (most notably the per-cell padding it adds to tables, which can
@@ -294,6 +295,33 @@ const KEEP_ATTRIBUTES: &[&str] = &[
     "href", "src", "alt", "title", "colspan", "rowspan", "datetime", "start",
 ];
 
+/// Attributes that are kept only when the page actually links to them.
+///
+/// `html2md` emits `<a name="...">` elements unchanged as raw HTML anchors, so
+/// keeping a referenced `name` preserves in-page navigation in the Markdown
+/// output. `id` is kept for the same reason (and for fidelity), although
+/// `html2md` does not emit it.
+const ANCHOR_ATTRIBUTES: &[&str] = &["id", "name"];
+
+/// Collect the fragments of in-page links (`href="#..."`, `href="page#..."`).
+///
+/// These are the targets that `id`/`name` attributes must match for in-page
+/// navigation to keep working in the Markdown output.
+fn collect_anchor_targets(html: &str) -> std::collections::HashSet<String> {
+    let href_re = Regex::new(r#"(?i)href\s*=\s*("[^"]*"|'[^']*')"#).unwrap();
+    let mut targets = std::collections::HashSet::new();
+    for caps in href_re.captures_iter(html) {
+        let value = caps.get(1).unwrap().as_str();
+        let value = value.trim_matches(|c| c == '"' || c == '\'');
+        if let Some((_, fragment)) = value.split_once('#') {
+            if !fragment.is_empty() {
+                targets.insert(fragment.to_string());
+            }
+        }
+    }
+    targets
+}
+
 /// Remove citation/reference markers such as Wikipedia's
 /// `<sup class="reference">` elements.
 ///
@@ -321,14 +349,16 @@ pub fn remove_html_comments(html: &str) -> String {
 /// Remove attributes that only add noise to the Markdown output.
 ///
 /// Attributes inside tags are filtered against [`KEEP_ATTRIBUTES`]; everything
-/// else (`class`, `id`, `style`, `data-*`, `aria-*`, `rel`, …) is dropped.
-/// Text content is never modified, and quoted attribute values may contain
-/// `>` characters.
+/// else (`class`, `style`, `data-*`, `aria-*`, `rel`, …) is dropped, except
+/// [`ANCHOR_ATTRIBUTES`], which are kept when an in-page link points at them so
+/// that in-page navigation survives the conversion. Text content is never
+/// modified, and quoted attribute values may contain `>` characters.
 pub fn strip_presentation_attributes(html: &str) -> String {
     // Matches a tag while respecting quoted attribute values.
     let tag_re = Regex::new(r#"(?s)<(?:[^>"']|"[^"]*"|'[^']*')*>"#).unwrap();
     let attr_re =
         Regex::new(r#"\s+([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap();
+    let anchor_targets = collect_anchor_targets(html);
 
     tag_re
         .replace_all(html, |caps: &regex::Captures| {
@@ -336,7 +366,17 @@ pub fn strip_presentation_attributes(html: &str) -> String {
             attr_re
                 .replace_all(tag, |attrs: &regex::Captures| {
                     let name = attrs.get(1).unwrap().as_str().to_ascii_lowercase();
-                    if KEEP_ATTRIBUTES.contains(&name.as_str()) {
+                    let value = attrs.get(2).unwrap().as_str();
+                    let keep = if KEEP_ATTRIBUTES.contains(&name.as_str()) {
+                        true
+                    } else if ANCHOR_ATTRIBUTES.contains(&name.as_str()) {
+                        // Keep anchor targets only when a link points at them.
+                        let target = value.trim_matches(|c| c == '"' || c == '\'');
+                        anchor_targets.contains(target)
+                    } else {
+                        false
+                    };
+                    if keep {
                         attrs.get(0).unwrap().as_str().to_string()
                     } else {
                         String::new()
@@ -345,6 +385,56 @@ pub fn strip_presentation_attributes(html: &str) -> String {
                 .to_string()
         })
         .to_string()
+}
+
+/// Insert `<a name="...">` anchors before elements whose `id` is the target of
+/// an in-page link.
+///
+/// `html2md` only turns `<a name="...">` elements into raw HTML anchors, so
+/// without this step a link such as `[section](#sec)` would point at a heading
+/// that has no anchor in the Markdown output.
+pub fn insert_anchor_anchors(html: &str) -> String {
+    let targets = collect_anchor_targets(html);
+    if targets.is_empty() {
+        return html.to_string();
+    }
+
+    let tag_re = Regex::new(r#"(?s)<(?:[^>"']|"[^"]*"|'[^']*')*>"#).unwrap();
+    let id_re = Regex::new(r#"(?i)\sid\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap();
+
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+
+    for caps in tag_re.captures_iter(html) {
+        let whole = caps.get(0).unwrap();
+        let tag = whole.as_str();
+        if tag.starts_with("</") || tag.starts_with("<!") || tag.starts_with("<?") {
+            continue;
+        }
+        let Some(id_caps) = id_re.captures(tag) else {
+            continue;
+        };
+        let id = id_caps
+            .get(2)
+            .or_else(|| id_caps.get(3))
+            .or_else(|| id_caps.get(4))
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        if id.is_empty() || !targets.contains(id) {
+            continue;
+        }
+        // An `<a name="...">` element is already emitted as an anchor.
+        let lower = tag.to_ascii_lowercase();
+        if lower.starts_with("<a ") && lower.contains(&format!("name=\"{}\"", id)) {
+            continue;
+        }
+        out.push_str(&html[last..whole.start()]);
+        out.push_str(&format!("<a name=\"{}\"></a>", id));
+        last = whole.start();
+    }
+
+    out.push_str(&html[last..]);
+    out
 }
 
 /// Would dropping an adjacent duplicate of this line lose information?
@@ -759,5 +849,54 @@ mod tests {
     fn test_remove_citation_markers_with_multiple_attributes() {
         let html = r##"<p>a<sup id="cite_ref-2" class="reference" data-mw="{&quot;x&quot;}">[2]</sup>b</p>"##;
         assert_eq!(remove_citation_markers(html), "<p>ab</p>");
+    }
+
+    #[test]
+    fn test_strip_presentation_attributes_keeps_referenced_anchors() {
+        let html = r##"<p><a href="#sec">jump</a></p><h2 id="sec">Section</h2><a name="top"></a><p><a href="#top">top</a></p><h2 id="unused">Other</h2>"##;
+        let result = strip_presentation_attributes(html);
+        assert!(result.contains(r#"id="sec""#), "got: {}", result);
+        assert!(result.contains(r#"name="top""#), "got: {}", result);
+        assert!(!result.contains(r#"id="unused""#), "got: {}", result);
+        assert!(result.contains(r##"href="#sec""##), "got: {}", result);
+    }
+
+    #[test]
+    fn test_strip_presentation_attributes_drops_unreferenced_anchors() {
+        let html = r##"<h2 id="unused">Other</h2><a name="lonely"></a>"##;
+        let result = strip_presentation_attributes(html);
+        assert!(!result.contains("id="), "got: {}", result);
+        assert!(!result.contains("name="), "got: {}", result);
+    }
+
+    #[test]
+    fn test_strip_presentation_attributes_keeps_anchors_from_path_links() {
+        // Same-page links written as "/page#fragment" also keep their target.
+        let html = r##"<a href="/wiki/Page#sec">jump</a><h2 id="sec">S</h2>"##;
+        let result = strip_presentation_attributes(html);
+        assert!(result.contains(r#"id="sec""#), "got: {}", result);
+    }
+
+    #[test]
+    fn test_insert_anchor_anchors_adds_anchor_before_referenced_id() {
+        let html = r##"<h2 id="sec">Section</h2><p><a href="#sec">jump</a></p>"##;
+        let result = insert_anchor_anchors(html);
+        assert!(
+            result.contains(r#"<a name="sec"></a><h2 id="sec">"#),
+            "got: {}",
+            result
+        );
+    }
+
+    #[test]
+    fn test_insert_anchor_anchors_skips_unreferenced_ids() {
+        let html = r##"<h2 id="other">Other</h2><p>text</p>"##;
+        assert_eq!(insert_anchor_anchors(html), html);
+    }
+
+    #[test]
+    fn test_insert_anchor_anchors_skips_existing_named_anchors() {
+        let html = r##"<a name="top" id="top"></a><p><a href="#top">top</a></p>"##;
+        assert_eq!(insert_anchor_anchors(html), html);
     }
 }
