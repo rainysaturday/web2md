@@ -80,6 +80,23 @@ async fn test_convert_html_without_js_feature_reports_unsupported() {
 }
 
 #[test]
+fn test_html_to_markdown_collapses_table_padding() {
+    // Regression test for cosmetic table padding: without tidying, html2md
+    // pads every cell to the widest cell and repeats the padding per row.
+    let wide = "x".repeat(3000);
+    let html = format!(
+        "<html><body><table><tr><td>{}</td><td>a</td></tr><tr><td>b</td><td>c</td></tr></table></body></html>",
+        wide
+    );
+    let md = html_to_markdown(&html, false);
+    assert!(
+        md.len() < 4000,
+        "expected compact output, got {} bytes",
+        md.len()
+    );
+}
+
+#[test]
 fn test_crate_root_reexports() {
     // The crate-root re-exports are part of the public API surface.
     assert!(resolve_user_agent("chrome").contains("Chrome"));

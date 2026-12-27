@@ -185,7 +185,144 @@ pub fn render_markdown(html: &str, with_images: bool, extract_body: bool) -> Str
 
     body = strip_aria_attributes(&body);
 
-    html2md::parse_html(&body)
+    // Tidy the Markdown: collapse the cosmetic whitespace that `html2md`
+    // emits (most notably the per-cell padding it adds to tables, which can
+    // bloat table-heavy pages by orders of magnitude).
+    tidy_markdown(&html2md::parse_html(&body))
+}
+
+/// Collapse cosmetic whitespace in a single line of Markdown.
+///
+/// Runs of two or more spaces/tabs are collapsed to a single space, except:
+///
+/// * leading whitespace, so indented code blocks keep their indentation,
+/// * inside inline code spans (`` `...` ``), whose content is literal.
+fn collapse_spaces(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut in_code = false;
+    let mut i = 0;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '`' {
+            in_code = !in_code;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if (c == ' ' || c == '\t') && !in_code {
+            let start = i;
+            while i < chars.len() && (chars[i] == ' ' || chars[i] == '\t') {
+                i += 1;
+            }
+            let run = i - start;
+            if start == 0 || run == 1 {
+                // Leading whitespace and single spaces are kept as-is.
+                for k in start..i {
+                    out.push(chars[k]);
+                }
+            } else {
+                out.push(' ');
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+
+    out
+}
+
+/// Does this line look like a Markdown table separator row (`|---|---|`)?
+fn is_table_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty()
+        && trimmed.contains('-')
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+/// Shorten a Markdown table separator row without changing its meaning.
+///
+/// Alignment markers (`:` on either side) are preserved; only the cosmetic
+/// width of the dashes is reduced.
+fn compact_table_separator(line: &str) -> String {
+    let dashes = Regex::new(r"-{2,}").unwrap();
+    let spaces = Regex::new(r"[ \t]{2,}").unwrap();
+    let line = dashes.replace_all(line, "---");
+    spaces.replace_all(&line, " ").to_string()
+}
+
+/// Tidy Markdown produced by `html2md`.
+///
+/// * collapses runs of blank lines into a single blank line,
+/// * trims trailing whitespace (lines ending in two spaces are hard line
+///   breaks and are kept verbatim),
+/// * collapses cosmetic whitespace padding inside lines — most notably the
+///   per-cell padding `html2md` adds to Markdown tables, which can otherwise
+///   bloat table-heavy pages by orders of magnitude — and shortens table
+///   separator rows,
+/// * leaves fenced code blocks, indented code blocks and inline code spans
+///   untouched, so no content is lost.
+pub fn tidy_markdown(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut in_fence = false;
+    let mut blank_pending = false;
+
+    for line in markdown.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            out.push_str(line.trim_end());
+            out.push('\n');
+            blank_pending = false;
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        // Hard line break: keep the line verbatim.
+        if line.ends_with("  ") {
+            out.push_str(line);
+            out.push('\n');
+            blank_pending = false;
+            continue;
+        }
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            if !out.is_empty() {
+                blank_pending = true;
+            }
+            continue;
+        }
+        if blank_pending {
+            out.push('\n');
+            blank_pending = false;
+        }
+        if is_table_separator(trimmed) {
+            out.push_str(&compact_table_separator(trimmed));
+        } else {
+            let indented_code = line.starts_with("    ") || line.starts_with('\t');
+            if indented_code {
+                out.push_str(trimmed);
+            } else {
+                out.push_str(&collapse_spaces(trimmed));
+            }
+        }
+        out.push('\n');
+    }
+
+    // Normalize to at most one trailing newline, matching the input.
+    while out.ends_with('\n') {
+        out.pop();
+    }
+    if markdown.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -279,5 +416,60 @@ mod tests {
 
         let md_with_images = render_markdown(html, true, true);
         assert!(md_with_images.contains("a.png"));
+    }
+
+    #[test]
+    fn test_tidy_markdown_collapses_blank_lines() {
+        assert_eq!(tidy_markdown("a\n\n\n\n\nb\n"), "a\n\nb\n");
+    }
+
+    #[test]
+    fn test_tidy_markdown_collapses_table_padding() {
+        let md = "| a                   | b |\n|---------------------|----|\n| c                   | d |\n";
+        let out = tidy_markdown(md);
+        assert!(out.contains("| a | b |"), "got: {}", out);
+        assert!(out.contains("| c | d |"), "got: {}", out);
+        assert!(out.len() < md.len());
+    }
+
+    #[test]
+    fn test_tidy_markdown_keeps_fenced_code_verbatim() {
+        let md = "```rust\nlet   x  =  1;   \n```\n";
+        assert_eq!(tidy_markdown(md), md);
+    }
+
+    #[test]
+    fn test_tidy_markdown_keeps_indented_code() {
+        let md = "    a    b\n";
+        assert_eq!(tidy_markdown(md), md);
+    }
+
+    #[test]
+    fn test_tidy_markdown_keeps_inline_code_spans() {
+        let md = "use `a  b` here\n";
+        assert_eq!(tidy_markdown(md), md);
+    }
+
+    #[test]
+    fn test_tidy_markdown_keeps_hard_breaks() {
+        let md = "line one  \nline two\n";
+        assert_eq!(tidy_markdown(md), md);
+    }
+
+    #[test]
+    fn test_render_markdown_collapses_table_padding() {
+        // Regression test: html2md pads table cells to the widest cell, which
+        // can bloat the output far beyond the size of the source HTML.
+        let wide = "x".repeat(3000);
+        let html = format!(
+            "<html><body><table><tr><td>{}</td><td>a</td></tr><tr><td>b</td><td>c</td></tr></table></body></html>",
+            wide
+        );
+        let md = render_markdown(&html, false, true);
+        assert!(
+            md.len() < 4000,
+            "expected compact output, got {} bytes",
+            md.len()
+        );
     }
 }
