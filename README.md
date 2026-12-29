@@ -2,8 +2,8 @@
 
 `web2md` is a small Rust-based tool that downloads a webpage and converts the HTML into
 Markdown, making it easy to get a minimal, readable representation of a page from the command
-line. It is both a CLI and a library crate, so the same conversion pipeline can be embedded in
-other Rust programs.
+line. It is a CLI and a library crate, so the same conversion pipeline can be embedded in other
+Rust programs, called from C through a C ABI, and used from Kotlin / Android through JNI.
 
 Beyond simple fetching, it embeds a JavaScript engine (via [Boa](https://github.com/boa-dev/Boa))
 so that pages are rendered the way a browser would render them: scripts run, DOM changes are
@@ -24,6 +24,10 @@ ships with a daemon mode for stateful, repeated access to pages.
 - **Daemon mode** — persistent HTTP server that keeps pages (with their JS context and DOM state)
   open for repeated interaction: re-rendering, evaluating JS, clicking, filling forms
 - **Client subcommands** — interact with a running daemon from the CLI
+- **C ABI** (`ffi` feature) — the same pipeline through `extern "C"` functions, for C, C++ and
+  other languages (`include/web2md.h`)
+- **Kotlin / Android bindings** (`jni` feature) — JNI entry points plus a ready-made Kotlin
+  wrapper in [`android/`](android/README.md)
 
 ## Building
 
@@ -176,12 +180,51 @@ re-exported at the crate root (`web2md::Page`, `web2md::ConvertConfig`, …).
 
 See `requirements/006-library-integration-mode.md` for the API contract.
 
+## Kotlin / Android
+
+The crate also builds as a C dynamic library (`libweb2md.so`) with a C ABI and JNI
+bindings, so a Kotlin Android app can call it directly:
+
+```sh
+# build the native library (see scripts/build-android.sh):
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 \
+  build --lib --profile mobile-release --no-default-features --features jni
+```
+
+```kotlin
+import com.web2md.Config
+import com.web2md.Page
+import com.web2md.Web2Md
+
+Config().use { config ->
+    config.enableJs(false)
+    val markdown = Web2Md.convertUrl("https://example.com", config)
+}
+
+Page.fromHtml("https://example.com", html, Config()).use { page ->
+    page.render()
+    println(page.markdown)
+    println(page.eval("document.title"))
+}
+```
+
+`android/` contains a ready-made Android library module (`com.web2md.Web2Md`,
+`Config`, `Page`, `Web2MdException`) plus a sample app. See
+[`android/README.md`](android/README.md) for the build steps and
+[`docs/android-integration.md`](docs/android-integration.md) for the ABI details.
+
+The C ABI can be used from any language; the public header is
+[`include/web2md.h`](include/web2md.h) and `tests/c/run.sh` compiles a C program
+against it.
+
 ## Cargo features
 
 | Feature | Default | Enables |
 | --- | --- | --- |
 | `js` | on | Boa JavaScript engine and the stateful API (`page`, `js_engine`, `dom_bridge` modules, `Page`, `RenderConfig`). |
 | `daemon` | on | HTTP daemon (`daemon` module: actix-web server and the `client_*` functions). Implies `js`. |
+| `ffi` | off | The C ABI in `src/ffi.rs` (`web2md_*` `extern "C"` functions; page functions also require `js`). |
+| `jni` | off | The JNI bindings in `src/jni.rs` (`Java_com_web2md_Web2Md_*` exports). Implies `ffi` and `js`. |
 
 Both features are on by default, so the CLI is unchanged. For a minimal library that only
 converts HTML to Markdown — without compiling Boa or actix-web — disable default features:
@@ -205,6 +248,15 @@ cargo build --no-default-features
 ```sh
 cargo test            # unit tests + integration tests in tests/
 cargo test --doc      # documentation examples
+cargo test --features ffi,js --test ffi_api   # the C ABI
+```
+
+Binding smoke tests (each builds a host copy of `libweb2md.so` and runs it):
+
+```sh
+tests/c/run.sh        # C program compiled against include/web2md.h
+tests/jvm/run.sh      # Java mirror of the wrapper + exported-symbol check
+tests/kotlin/run.sh   # the real Kotlin wrapper, compiled with kotlinc
 ```
 
 ## Project layout
@@ -219,9 +271,22 @@ src/
 ├── js_engine.rs   # Boa-based JavaScript runtime integration
 ├── dom_bridge.rs  # JS runtime ↔ HTML document bridge
 ├── user_agent.rs  # user-agent presets and resolution
-└── daemon.rs      # Daemon HTTP server (actix-web) and client functions
+├── daemon.rs      # Daemon HTTP server (actix-web) and client functions
+├── ffi.rs         # C ABI (cargo feature `ffi`), used by the JNI layer
+└── jni.rs         # JNI bindings for Kotlin/Android (cargo feature `jni`)
+include/
+└── web2md.h       # public header for the C ABI
+android/           # Kotlin / Android wrapper (AAR module) + sample app
+scripts/
+└── build-android.sh  # builds libweb2md.so for all Android ABIs
+docs/
+└── android-integration.md
 tests/
-└── library_api.rs # integration tests written against the public API
+├── library_api.rs # integration tests written against the public API
+├── ffi_api.rs     # integration tests for the C ABI
+├── c/             # C smoke test (tests/c/run.sh)
+├── jvm/           # Java mirror of the Kotlin wrapper (tests/jvm/run.sh)
+└── kotlin/        # Kotlin wrapper smoke test (tests/kotlin/run.sh)
 requirements/      # Requirement specifications for major features
 ```
 

@@ -3,6 +3,16 @@ name = "web2md"
 version = "0.1.0"
 edition = "2021"
 license = "LGPL-2.1-only"
+description = "Fetch a webpage and convert it to clean Markdown (CLI, Rust library, and Kotlin/Android bindings)"
+
+# The crate is built as both a Rust library (`rlib`, used by the CLI and by
+# other Rust programs) and as a C dynamic library (`cdylib`, `libweb2md.so` /
+# `libweb2md.dll` / `libweb2md.dylib`). The `cdylib` is what the Kotlin /
+# Android bindings load at runtime; see `src/ffi.rs` (C ABI) and `src/jni.rs`
+# (JNI bindings).
+[lib]
+name = "web2md"
+crate-type = ["rlib", "cdylib"]
 
 [features]
 # Default build: full CLI with JavaScript execution and daemon mode.
@@ -21,6 +31,20 @@ js = ["dep:boa_engine", "dep:ureq", "dep:uuid", "dep:log"]
 # JavaScript-enabled pages.
 daemon = ["dep:actix-web", "dep:serde", "dep:serde_json", "dep:log", "js"]
 
+# C ABI (`src/ffi.rs`): a language-neutral, `extern "C"` API that any language
+# can call (C, C++, Rust via FFI, and — through the JNI layer — Kotlin).
+#
+# The page (`Page`) functions additionally require the `js` feature.
+ffi = []
+
+# JNI bindings (`src/jni.rs`): `Java_com_web2md_Web2Md_*` entry points that a
+# Kotlin app calls after `System.loadLibrary("web2md")`. Implies `ffi` and `js`.
+#
+# Build for Android with (see `scripts/build-android.sh`):
+#   cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 \
+#     build --lib --profile mobile-release --no-default-features --features jni
+jni = ["ffi", "js", "dep:jni"]
+
 [dependencies]
 clap = { version = "4.4", features = ["derive"] }
 reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
@@ -36,3 +60,21 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 actix-web = { version = "4", optional = true }
 log = { version = "0.4", optional = true }
+# JNI support for the Kotlin/Android bindings (optional, behind the `jni`
+# feature). It is a pure-Rust crate and also compiles on the host, which is what
+# the JVM smoke test in `tests/jvm/` relies on.
+jni = { version = "0.21", optional = true }
+
+# Optimised profile for the mobile build. Use it with
+#   cargo ndk ... build --profile mobile-release --no-default-features --features jni
+# so that the CLI keeps its default release profile.
+[profile.mobile-release]
+inherits = "release"
+lto = true
+opt-level = "s"
+codegen-units = 1
+strip = "debuginfo"
+# NOTE: `panic = "abort"` cannot be used here — the precompiled Rust standard
+# library for the Android targets does not ship a `panic_abort` runtime, so
+# cargo refuses to build. Panics still cannot unwind across the `extern "C"`
+# boundary: Rust aborts the process instead (see `src/ffi.rs`).

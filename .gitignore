@@ -1,1 +1,4 @@
 /target
+
+# Native libraries are built by scripts/build-android.sh (see android/README.md).
+/android/web2md/src/main/jniLibs/

@@ -1,15 +1,18 @@
 //! # web2md
 //!
 //! `web2md` downloads a webpage and converts its HTML into clean Markdown.
-//! The crate can be used as a library in two ways:
+//! The crate can be used in four ways:
 //!
-//! * **One-shot conversion** — [`convert::convert_url`] / [`convert::convert_html`]
+//! * **Command line** — the `web2md` binary in `src/main.rs`.
+//! * **Rust library** — [`convert::convert_url`] / [`convert::convert_html`]
 //!   fetch (or accept) HTML and return Markdown, optionally executing
-//!   JavaScript first.
-//! * **Stateful page access** — `Page` keeps a JavaScript context and DOM
-//!   alive so pages can be re-rendered, scripted, and inspected repeatedly.
-//!   `daemon` exposes the same functionality over HTTP for clients that
-//!   should not link the library at all.
+//!   JavaScript first. `Page` keeps a JavaScript context and DOM alive so pages
+//!   can be re-rendered, scripted, and inspected repeatedly.
+//! * **C ABI** — [`ffi`] exposes the same pipeline through `extern "C"`
+//!   functions, for C, C++, and other languages.
+//! * **Kotlin / Android** — [`jni`] exposes JNI entry points, so an Android app
+//!   can call `System.loadLibrary("web2md")`. See `android/` for the Kotlin
+//!   wrapper and the Gradle integration.
 //!
 //! ```no_run
 //! use web2md::convert::{convert_url, ConvertConfig};
@@ -31,6 +34,8 @@
 //! | --- | --- | --- |
 //! | `js` | on | The Boa JavaScript engine and the stateful API: `page`, `js_engine`, `dom_bridge` modules, `Page`, `RenderConfig`. |
 //! | `daemon` | on | The HTTP daemon: `daemon` module with the actix-web server and the `client_*` functions. Implies `js`. |
+//! | `ffi` | off | The C ABI in [`ffi`], usable from C and other languages. |
+//! | `jni` | off | The JNI bindings in [`jni`] for Kotlin/Android. Implies `ffi` and `js`. |
 //!
 //! Disabling default features yields a minimal library that only performs
 //! HTML → Markdown conversion, without compiling Boa or actix-web:
@@ -56,7 +61,11 @@ pub mod convert;
 pub mod daemon;
 #[cfg(feature = "js")]
 pub mod dom_bridge;
+#[cfg(feature = "ffi")]
+pub mod ffi;
 pub mod html;
+#[cfg(feature = "jni")]
+pub mod jni;
 #[cfg(feature = "js")]
 pub mod js_engine;
 #[cfg(feature = "js")]
