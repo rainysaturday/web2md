@@ -206,7 +206,7 @@ impl From<std::io::Error> for ConvertError {
 ///
 /// `user_agent` is an optional literal user-agent string.
 pub async fn fetch_html(url: &str, user_agent: Option<&str>) -> Result<String, ConvertError> {
-    let mut builder = reqwest::Client::builder();
+    let mut builder = crate::dns::client_builder();
     if let Some(ua) = user_agent {
         builder = builder.user_agent(ua);
     }

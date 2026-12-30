@@ -239,8 +239,12 @@ impl JsEngine {
                 cookies.join("; ")
             };
 
-            // Make the HTTP request using ureq v3
-            let mut request = ureq::get(&resolved_url);
+            // Make the HTTP request using ureq v3. When an application has
+            // installed a host resolver, use the agent configured with it.
+            let mut request = match crate::dns::ureq_agent() {
+                Some(agent) => agent.get(&resolved_url),
+                None => ureq::get(&resolved_url),
+            };
             if !cookie_header.is_empty() {
                 request = request.header("Cookie", &cookie_header);
             }

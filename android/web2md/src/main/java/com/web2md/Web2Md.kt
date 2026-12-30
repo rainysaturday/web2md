@@ -63,6 +63,18 @@ object Web2Md {
         return NativeExecutor.call { fetchHtmlNative(url, handle) }
     }
 
+    /**
+     * Use Android's native host-name resolution for all subsequent web2md
+     * network requests, including JavaScript `fetch` and external scripts.
+     *
+     * This is process-wide. Call it once during application startup, before
+     * conversions, and call [useDefaultDns] to restore the system resolver.
+     */
+    fun useAndroidDns() = NativeExecutor.call { useAndroidDnsNative() }
+
+    /** Restore the default system host-name resolver. */
+    fun useDefaultDns() = NativeExecutor.call { useDefaultDnsNative() }
+
     // ------------------------------------------------------------------
     // Native entry points. Internal use only — see [Config] and [Page].
     // ------------------------------------------------------------------
@@ -72,6 +84,9 @@ object Web2Md {
     external fun convertUrlNative(url: String, config: Long): String
     external fun convertHtmlNative(html: String, url: String, config: Long): String
     external fun fetchHtmlNative(url: String, config: Long): String
+
+    external fun useAndroidDnsNative()
+    external fun useDefaultDnsNative()
 
     external fun configCreateNative(): Long
     external fun configDestroyNative(handle: Long)

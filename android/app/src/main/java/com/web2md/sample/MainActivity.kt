@@ -28,6 +28,10 @@ class MainActivity : Activity() {
             setOnClickListener { convertExample() }
         }
 
+        // Route web2md's HTTP requests through Android's native resolver.
+        // This is process-wide and can be changed with Web2Md.useDefaultDns().
+        Web2Md.useAndroidDns()
+
         output.text =
             "web2md ${Web2Md.version}\n\nPress the button to convert a page."
 

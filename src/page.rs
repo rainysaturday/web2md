@@ -309,7 +309,7 @@ impl Page {
             let mut script_count = 0;
 
             // Build an HTTP client with the configured user agent (if any).
-            let mut client_builder = reqwest::Client::builder();
+            let mut client_builder = crate::dns::client_builder();
             if let Some(ua) = &self.config.user_agent {
                 client_builder = client_builder.user_agent(ua);
             }

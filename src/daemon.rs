@@ -614,7 +614,9 @@ pub async fn client_fetch_page(
     url: &str,
     user_agent: Option<String>,
 ) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = crate::dns::client_builder()
+        .build()
+        .map_err(|error| error.to_string())?;
     let mut body = serde_json::json!({ "url": url });
     if let Some(ua) = user_agent {
         body["user_agent"] = serde_json::json!(ua);
@@ -634,7 +636,9 @@ pub async fn client_fetch_page(
 }
 
 pub async fn client_render_page(daemon_url: &str, page_id: &str) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = crate::dns::client_builder()
+        .build()
+        .map_err(|error| error.to_string())?;
 
     let response = client
         .get(format!("{}/page/{}/render", daemon_url, page_id))
@@ -649,7 +653,9 @@ pub async fn client_render_page(daemon_url: &str, page_id: &str) -> Result<Strin
 }
 
 pub async fn client_markdown_page(daemon_url: &str, page_id: &str) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = crate::dns::client_builder()
+        .build()
+        .map_err(|error| error.to_string())?;
 
     let response = client
         .get(format!("{}/page/{}/markdown", daemon_url, page_id))
@@ -668,7 +674,9 @@ pub async fn client_eval_js(
     page_id: &str,
     script: &str,
 ) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = crate::dns::client_builder()
+        .build()
+        .map_err(|error| error.to_string())?;
     let body = serde_json::json!({ "script": script });
 
     let response = client
@@ -689,7 +697,9 @@ pub async fn client_click_element(
     page_id: &str,
     selector: &str,
 ) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = crate::dns::client_builder()
+        .build()
+        .map_err(|error| error.to_string())?;
     let body = serde_json::json!({ "selector": selector });
 
     let response = client
@@ -711,7 +721,9 @@ pub async fn client_fill_element(
     selector: &str,
     value: &str,
 ) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = crate::dns::client_builder()
+        .build()
+        .map_err(|error| error.to_string())?;
     let body = serde_json::json!({ "selector": selector, "value": value });
 
     let response = client
@@ -728,7 +740,9 @@ pub async fn client_fill_element(
 }
 
 pub async fn client_close_page(daemon_url: &str, page_id: &str) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = crate::dns::client_builder()
+        .build()
+        .map_err(|error| error.to_string())?;
 
     let response = client
         .delete(format!("{}/page/{}", daemon_url, page_id))
@@ -743,7 +757,9 @@ pub async fn client_close_page(daemon_url: &str, page_id: &str) -> Result<String
 }
 
 pub async fn client_health(daemon_url: &str) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = crate::dns::client_builder()
+        .build()
+        .map_err(|error| error.to_string())?;
 
     let response = client
         .get(format!("{}/health", daemon_url))
@@ -760,7 +776,7 @@ pub async fn client_health(daemon_url: &str) -> Result<String, String> {
 // --- Helper ---
 
 async fn fetch_url(url: &str, user_agent: Option<&str>) -> Result<String, String> {
-    let mut client_builder = reqwest::Client::builder();
+    let mut client_builder = crate::dns::client_builder();
     if let Some(ua) = user_agent {
         client_builder = client_builder.user_agent(ua);
     }

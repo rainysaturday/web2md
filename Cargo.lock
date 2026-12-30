@@ -3173,6 +3173,7 @@ dependencies = [
  "clap",
  "env_logger",
  "html2md",
+ "hyper",
  "jni 0.21.1",
  "log",
  "regex",

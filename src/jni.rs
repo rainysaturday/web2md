@@ -203,6 +203,32 @@ fn decode_modified_utf8(bytes: &[u8]) -> String {
 }
 
 // ============================================================
+// Host-name resolution
+// ============================================================
+
+/// `Web2Md.useAndroidDnsNative()` — resolve host names through Android's
+/// `java.net.InetAddress` implementation.
+#[no_mangle]
+pub extern "system" fn Java_com_web2md_Web2Md_useAndroidDnsNative(
+    mut env: JNIEnv,
+    _this: JObject,
+) {
+    if let Err(error) = crate::android_dns::install(&mut env) {
+        let _ = env.exception_clear();
+        throw_error(&mut env, &error);
+    }
+}
+
+/// `Web2Md.useDefaultDnsNative()` — restore the HTTP clients' system resolver.
+#[no_mangle]
+pub extern "system" fn Java_com_web2md_Web2Md_useDefaultDnsNative(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    crate::dns::clear_host_resolver();
+}
+
+// ============================================================
 // One-shot conversion
 // ============================================================
 

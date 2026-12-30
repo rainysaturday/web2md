@@ -132,6 +132,29 @@ Page.fromHtml("https://example.com", html, Config()).use { page ->
 
 `Page.open(url, config)` fetches the document instead of taking HTML.
 
+### Android host-name resolution
+
+By default, web2md uses the HTTP clients' system DNS resolver. If Android's
+resolver is needed (for example because of the app's network configuration),
+enable it once during startup:
+
+```kotlin
+Web2Md.useAndroidDns()
+```
+
+This is **process-wide** and applies to subsequent page downloads, external
+scripts, and JavaScript `fetch` requests. The JNI adapter calls
+`java.net.InetAddress.getAllByName` and attaches Rust blocking threads to the
+JVM when necessary. Restore the normal system resolver with:
+
+```kotlin
+Web2Md.useDefaultDns()
+```
+
+Call `useAndroidDns` before starting conversions. Existing `reqwest` clients
+keep the resolver they were created with; new conversions use the current
+setting. The Android sample enables it in `MainActivity`.
+
 ### Errors
 
 Every failing call throws `Web2MdException` (a `RuntimeException` subclass) with
@@ -168,7 +191,8 @@ for anything that might take noticeable time.
 | Layer | Where | Notes |
 | --- | --- | --- |
 | Kotlin wrapper | `android/web2md/src/main/java/com/web2md/` | `Web2Md`, `Config`, `Page` |
-| JNI exports | `src/jni.rs` | `Java_com_web2md_Web2Md_*` symbols |
+| JNI exports | `src/jni.rs`, `src/android_dns.rs` | `Java_com_web2md_Web2Md_*` symbols and Android DNS setup |
+| Resolver core | `src/dns.rs` | process-wide resolver registry and reqwest/ureq adapters |
 | C ABI | `src/ffi.rs`, `include/web2md.h` | also usable from C / C++ / other languages |
 | Core | `src/convert.rs`, `src/page.rs`, … | unchanged Rust library API |
 

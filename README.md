@@ -166,6 +166,35 @@ async fn main() -> Result<(), web2md::ConvertError> {
 }
 ```
 
+### Custom DNS resolution
+
+Rust applications can install a process-wide resolver for all web2md HTTP
+requests. The resolver runs on blocking threads and is used by both `reqwest`
+and the JavaScript engine's `ureq` client:
+
+```rust
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use web2md::HostResolver;
+
+struct MyResolver;
+
+impl HostResolver for MyResolver {
+    fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+        // Replace this example with the application's resolver.
+        let _ = host;
+        Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)])
+    }
+}
+
+web2md::set_host_resolver(Arc::new(MyResolver));
+// Later, restore the normal system resolver if needed:
+web2md::clear_host_resolver();
+```
+
+Install the resolver before starting conversions. Android apps normally use
+`Web2Md.useAndroidDns()` instead of implementing this trait themselves.
+
 Three API layers are available:
 
 | Layer | API |
@@ -196,6 +225,9 @@ import com.web2md.Config
 import com.web2md.Page
 import com.web2md.Web2Md
 
+// Optional: use Android's InetAddress resolver for all web2md requests.
+Web2Md.useAndroidDns()
+
 Config().use { config ->
     config.enableJs(false)
     val markdown = Web2Md.convertUrl("https://example.com", config)
@@ -207,6 +239,10 @@ Page.fromHtml("https://example.com", html, Config()).use { page ->
     println(page.eval("document.title"))
 }
 ```
+
+`Web2Md.useDefaultDns()` restores the normal system resolver. The resolver
+setting is process-wide and covers document fetches, external scripts, and
+JavaScript `fetch`.
 
 `android/` contains a ready-made Android library module (`com.web2md.Web2Md`,
 `Config`, `Page`, `Web2MdException`) plus a sample app. See
@@ -266,6 +302,8 @@ src/
 ├── lib.rs         # library crate root: public modules and re-exports
 ├── main.rs        # thin CLI wrapper (argument parsing, output handling)
 ├── convert.rs     # one-shot conversion API (ConvertConfig, convert_url, …)
+├── dns.rs         # pluggable host resolver and reqwest/ureq adapters
+├── android_dns.rs # JNI adapter for java.net.InetAddress (jni feature)
 ├── html.rs        # HTML cleaning pipeline and Markdown conversion helpers
 ├── page.rs        # Page fetching and render lifecycle management
 ├── js_engine.rs   # Boa-based JavaScript runtime integration

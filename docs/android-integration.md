@@ -37,7 +37,8 @@ Three layers exist on purpose:
    (`tests/c/run.sh`).
 2. **`src/jni.rs` — the JNI bindings.** A thin shim over the C ABI that
    converts JNI strings (including *modified UTF-8*) and turns failures into
-   `Web2MdException`.
+   `Web2MdException`. The optional Android DNS setup in `src/android_dns.rs`
+   calls the core resolver API directly.
 3. **The Kotlin wrapper.** `Web2Md`, `Config` and `Page` own native handles and
    close them deterministically.
 
@@ -114,15 +115,23 @@ catches a renamed method or a missing export.
   engine and the HTML parser; a stack overflow there is a native crash that no
   Rust panic handler can catch. `NativeExecutor` runs every call on a dedicated
   thread with a 16 MB stack.
+* **Android DNS is opt-in and process-wide.** Call `Web2Md.useAndroidDns()`
+  before conversions to resolve host names with `java.net.InetAddress` instead
+  of the Rust system resolver. This covers page fetches, external scripts, and
+  JavaScript `fetch`. `Web2Md.useDefaultDns()` restores the default. The JNI
+  resolver attaches each blocking Rust thread to the JVM for the duration of a
+  lookup and detaches it afterwards; it does not retain a Kotlin callback or a
+  global Java object reference.
 
 ## Testing without a device
 
 | Command | What it proves |
 | --- | --- |
 | `cargo test --features jni` | Rust unit tests, including the modified UTF-8 decoder |
+| `cargo test --features js --test dns_api` | fake resolver used by both reqwest and JavaScript `ureq` fetches |
 | `cargo test --features ffi,js --test ffi_api` | the C ABI from Rust |
 | `tests/c/run.sh` | the C ABI from plain C, against `include/web2md.h` |
-| `tests/jvm/run.sh` | JNI exports + a Java mirror of the wrapper, in a real JVM |
+| `tests/jvm/run.sh` | JNI exports + a Java mirror of the wrapper, including an `InetAddress`-backed local fetch, in a real JVM |
 | `tests/kotlin/run.sh` | the real Kotlin wrapper, compiled with `kotlinc`, in a JVM |
 
 The JVM tests load the host build of `libweb2md.so` with `System.loadLibrary`,

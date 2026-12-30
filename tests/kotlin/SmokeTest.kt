@@ -27,6 +27,12 @@ fun main() {
     println("web2md version: ${Web2Md.version}")
     check(Web2Md.version.isNotEmpty(), "Web2Md.version is not empty")
 
+    // The Android resolver entry points are also present in the host JVM
+    // build. The Java smoke test performs a real InetAddress-backed fetch.
+    Web2Md.useAndroidDns()
+    Web2Md.useDefaultDns()
+    check(true, "Android DNS resolver can be enabled and reset")
+
     val markdown = Web2Md.htmlToMarkdown("<html><body><h1>Hello</h1><p>world</p></body></html>")
     check(markdown.contains("Hello"), "htmlToMarkdown converts HTML")
     println("markdown: $markdown")

@@ -51,12 +51,18 @@
 //! The lower-level building blocks are public as well:
 //!
 //! * [`html`] — the HTML cleaning / Markdown pipeline (always available).
+//! * [`dns`] — pluggable process-wide host-name resolution. Use
+//!   [`set_host_resolver`] to provide a custom resolver, or
+//!   [`clear_host_resolver`] to restore the system default.
 //! * [`user_agent`] — user-agent presets and resolution (always available).
 //! * `js_engine` / `dom_bridge` — the embedded JavaScript runtime and the
 //!   JavaScript ↔ HTML bridge (require the `js` feature).
 //! * `daemon` — the HTTP server and client (require the `daemon` feature).
 
 pub mod convert;
+pub mod dns;
+#[cfg(feature = "jni")]
+mod android_dns;
 #[cfg(feature = "daemon")]
 pub mod daemon;
 #[cfg(feature = "js")]
@@ -75,6 +81,7 @@ pub mod user_agent;
 pub use convert::{
     convert_html, convert_url, fetch_html, html_to_markdown, ConvertConfig, ConvertError,
 };
+pub use dns::{clear_host_resolver, set_host_resolver, HostResolver};
 #[cfg(feature = "js")]
 pub use page::{Page, PageState, RenderConfig};
 pub use user_agent::{resolve_user_agent, user_agent_presets, UA_PRESETS};

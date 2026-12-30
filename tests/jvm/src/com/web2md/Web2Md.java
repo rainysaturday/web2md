@@ -1,5 +1,10 @@
 package com.web2md;
 
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+
 /**
  * Host-side smoke test for the JNI bindings in `src/jni.rs`.
  *
@@ -32,6 +37,10 @@ public final class Web2Md {
     private native String convertHtmlNative(String html, String url, long config);
 
     private native String fetchHtmlNative(String url, long config);
+
+    private native void useAndroidDnsNative();
+
+    private native void useDefaultDnsNative();
 
     // --- configuration -------------------------------------------------------
 
@@ -93,7 +102,44 @@ public final class Web2Md {
         }
     }
 
-    public static void main(String[] args) {
+    private static Thread serveOne(ServerSocket server, String body) {
+        Thread responder = new Thread(() -> {
+            // A resolver may return both IPv4 and IPv6 addresses and the HTTP
+            // client may try more than one. Answer speculative connections as
+            // well instead of letting the test fail intermittently.
+            while (!server.isClosed()) {
+                try (Socket socket = server.accept()) {
+                    try {
+                        socket.setSoTimeout(5000);
+                        // Consume the request headers before responding. This
+                        // avoids closing a connection while the client is still
+                        // writing its request on a busy JVM.
+                        socket.getInputStream().read(new byte[2048]);
+                        byte[] content = body.getBytes(StandardCharsets.UTF_8);
+                        String headers = "HTTP/1.1 200 OK\r\nContent-Length: " + content.length
+                                + "\r\nConnection: close\r\n\r\n";
+                        socket.getOutputStream().write(headers.getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().write(content);
+                        socket.getOutputStream().flush();
+                        // Keep listening: the client may try another address
+                        // even after one speculative connection succeeds.
+                    } catch (IOException ignored) {
+                        // The client closed a speculative connection; accept
+                        // another one.
+                    }
+                } catch (IOException error) {
+                    if (server.isClosed()) {
+                        break;
+                    }
+                    throw new RuntimeException(error);
+                }
+            }
+        });
+        responder.start();
+        return responder;
+    }
+
+    public static void main(String[] args) throws Exception {
         Web2Md api = new Web2Md();
 
         String version = api.versionNative();
@@ -147,6 +193,29 @@ public final class Web2Md {
             System.out.println("convertUrl error     -> " + expected.getMessage());
         }
         check(threw, "convertUrlNative should have thrown for an unreachable host");
+
+        // Exercise the Android resolver through the same JNI path on a host
+        // JVM. InetAddress is available in both environments; the local server
+        // makes the test independent of external DNS and internet access.
+        boolean androidDnsEnabled = false;
+        try (ServerSocket server = new ServerSocket(0)) {
+            Thread responder = serveOne(server, "android dns ok");
+            try {
+                api.useAndroidDnsNative();
+                androidDnsEnabled = true;
+                String fetched = api.fetchHtmlNative(
+                        "http://localhost:" + server.getLocalPort() + "/", readOnly);
+                check(fetched != null && fetched.contains("android dns ok"),
+                        "Android DNS resolver did not fetch the local page: " + fetched);
+                System.out.println("Android DNS resolver -> ok");
+            } finally {
+                if (androidDnsEnabled) {
+                    api.useDefaultDnsNative();
+                }
+                server.close();
+                responder.join(5000);
+            }
+        }
         api.configDestroyNative(readOnly);
 
         long pageConfig = api.configCreateNative();
