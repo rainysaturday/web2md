@@ -348,3 +348,44 @@ fn page_handles_validate_arguments() {
         web2md_page_free(ptr::null_mut());
     }
 }
+
+#[cfg(feature = "js")]
+#[test]
+fn page_handles_are_bound_to_the_creating_thread() {
+    unsafe {
+        let config = web2md_config_new();
+        assert_eq!(web2md_config_set_enable_js(config, 0), 0);
+
+        let url = cstring("https://example.com");
+        let html = cstring("<html><body><p>hi</p></body></html>");
+        let page = web2md_page_open_from_html(url.as_ptr(), html.as_ptr(), config);
+        assert!(!page.is_null(), "{}", take_last_error());
+
+        // `boa_engine::Context` is `!Send`, so using a page from another thread
+        // is undefined behaviour. The C ABI must turn that into an error.
+        let handle = page as usize;
+        let (is_null, error) = std::thread::spawn(move || {
+            let markdown = web2md_page_markdown(handle as *mut _);
+            let is_null = markdown.is_null();
+            if !is_null {
+                web2md_string_free(markdown);
+            }
+            (is_null, take_last_error())
+        })
+        .join()
+        .expect("worker thread panicked");
+
+        assert!(is_null, "cross-thread use must fail");
+        assert!(
+            error.contains("different thread"),
+            "unexpected error: {error:?}"
+        );
+
+        // The page is still usable on the thread that created it.
+        let markdown = take_string(web2md_page_markdown(page)).expect("page markdown");
+        assert!(markdown.contains("hi"), "got: {markdown:?}");
+
+        web2md_page_free(page);
+        web2md_config_free(config);
+    }
+}

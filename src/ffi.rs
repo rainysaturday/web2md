@@ -26,17 +26,23 @@
 //!   tokio runtime, so every call blocks the calling thread until it finishes.
 //!   This is deliberate: FFI callers (JNI threads, C threads) have no async
 //!   runtime of their own.
+//! * **Panics become errors.** Every exported function runs its body through
+//!   [`guard`], so a panic in the library is reported through
+//!   [`web2md_last_error`] instead of unwinding across the `extern "C"`
+//!   boundary, which would abort the process.
 //!
 //! # Safety
 //!
 //! All functions taking pointers require that those pointers are either `NULL`
-//! or valid for the duration of the call. Handles must not be used after their
-//! `*_free` function, and a handle must not be shared between threads while it
-//! is in use (a page returns an error while another thread is rendering it).
+//! or valid for the duration of the call, and handles must not be used after
+//! their `*_free` function.
 //!
-//! A panic inside this module cannot unwind across the `extern "C"` boundary;
-//! Rust aborts the process instead. The mobile build profile uses
-//! `panic = "abort"` so the behaviour is identical in every build.
+//! **Page handles are bound to the thread that created them.** The JavaScript
+//! engine inside a page contains a `boa_engine::Context`, which uses `Rc`
+//! pointers and is therefore `!Send`. Using a page from another thread is
+//! undefined behaviour, so the C ABI rejects such calls with an error instead
+//! of moving the page. The Kotlin wrapper routes every call through a single
+//! worker thread to guarantee this.
 
 #![allow(clippy::missing_safety_doc)]
 
@@ -80,6 +86,12 @@ fn clear_last_error() {
 /// Returns `NULL` when there is no error.
 #[no_mangle]
 pub extern "C" fn web2md_last_error() -> *const c_char {
+    match guard(|| web2md_last_error_impl()) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+fn web2md_last_error_impl() -> *const c_char {
     LAST_ERROR.with(|slot| match slot.borrow().as_ref() {
         Some(message) => message.as_ptr(),
         None => std::ptr::null(),
@@ -89,12 +101,26 @@ pub extern "C" fn web2md_last_error() -> *const c_char {
 /// Clear the error message recorded on this thread.
 #[no_mangle]
 pub extern "C" fn web2md_clear_error() {
+    match guard(|| web2md_clear_error_impl()) {
+        Ok(value) => value,
+        Err(message) => {
+            set_last_error(message);
+        }
+    }
+}
+fn web2md_clear_error_impl() {
     clear_last_error();
 }
 
 /// Return the version of this C ABI (currently [`WEB2MD_ABI_VERSION`]).
 #[no_mangle]
 pub extern "C" fn web2md_abi_version() -> c_int {
+    match guard(|| web2md_abi_version_impl()) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+fn web2md_abi_version_impl() -> c_int {
     WEB2MD_ABI_VERSION
 }
 
@@ -103,6 +129,12 @@ pub extern "C" fn web2md_abi_version() -> c_int {
 /// The returned pointer must **not** be freed.
 #[no_mangle]
 pub extern "C" fn web2md_version() -> *const c_char {
+    match guard(|| web2md_version_impl()) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+fn web2md_version_impl() -> *const c_char {
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
 }
 
@@ -125,6 +157,14 @@ fn into_raw_string(value: String) -> *mut c_char {
 /// module, or freeing it twice, is a bug.
 #[no_mangle]
 pub unsafe extern "C" fn web2md_string_free(ptr: *mut c_char) {
+    match guard(|| unsafe { web2md_string_free_impl(ptr) }) {
+        Ok(value) => value,
+        Err(message) => {
+            set_last_error(message);
+        }
+    }
+}
+unsafe fn web2md_string_free_impl(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
     }
@@ -149,6 +189,23 @@ fn fail<T>(message: impl Into<String>) -> *mut T {
 fn fail_int(message: impl Into<String>) -> c_int {
     set_last_error(message);
     -1
+}
+
+/// Extracts a human-readable message from a panic payload.
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+/// Runs `f`, converting a panic into an error instead of letting it unwind
+/// across the `extern "C"` boundary, which would abort the process.
+fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(panic_message)
 }
 
 /// Format a [`ConvertError`] for the caller.
@@ -192,6 +249,12 @@ pub struct Web2MdConfig {
 /// The returned handle must be released with [`web2md_config_free`].
 #[no_mangle]
 pub extern "C" fn web2md_config_new() -> *mut Web2MdConfig {
+    match guard(|| web2md_config_new_impl()) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+fn web2md_config_new_impl() -> *mut Web2MdConfig {
     Box::into_raw(Box::new(Web2MdConfig {
         config: Mutex::new(ConvertConfig::new()),
     }))
@@ -202,6 +265,14 @@ pub extern "C" fn web2md_config_new() -> *mut Web2MdConfig {
 /// Passing `NULL` is a no-op.
 #[no_mangle]
 pub unsafe extern "C" fn web2md_config_free(config: *mut Web2MdConfig) {
+    match guard(|| unsafe { web2md_config_free_impl(config) }) {
+        Ok(value) => value,
+        Err(message) => {
+            set_last_error(message);
+        }
+    }
+}
+unsafe fn web2md_config_free_impl(config: *mut Web2MdConfig) {
     if !config.is_null() {
         drop(Box::from_raw(config));
     }
@@ -242,6 +313,12 @@ pub unsafe extern "C" fn web2md_config_set_enable_js(
     config: *mut Web2MdConfig,
     enabled: c_int,
 ) -> c_int {
+    match guard(|| unsafe { web2md_config_set_enable_js_impl(config, enabled) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_set_enable_js_impl(config: *mut Web2MdConfig, enabled: c_int) -> c_int {
     update_config(config, |c| c.enable_js = enabled != 0)
 }
 
@@ -251,6 +328,12 @@ pub unsafe extern "C" fn web2md_config_set_with_images(
     config: *mut Web2MdConfig,
     enabled: c_int,
 ) -> c_int {
+    match guard(|| unsafe { web2md_config_set_with_images_impl(config, enabled) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_set_with_images_impl(config: *mut Web2MdConfig, enabled: c_int) -> c_int {
     update_config(config, |c| c.with_images = enabled != 0)
 }
 
@@ -260,12 +343,27 @@ pub unsafe extern "C" fn web2md_config_set_render_now(
     config: *mut Web2MdConfig,
     enabled: c_int,
 ) -> c_int {
+    match guard(|| unsafe { web2md_config_set_render_now_impl(config, enabled) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_set_render_now_impl(config: *mut Web2MdConfig, enabled: c_int) -> c_int {
     update_config(config, |c| c.render_now = enabled != 0)
 }
 
 /// Enable or disable fetching external `<script src="...">` references.
 #[no_mangle]
 pub unsafe extern "C" fn web2md_config_set_fetch_external_scripts(
+    config: *mut Web2MdConfig,
+    enabled: c_int,
+) -> c_int {
+    match guard(|| unsafe { web2md_config_set_fetch_external_scripts_impl(config, enabled) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_set_fetch_external_scripts_impl(
     config: *mut Web2MdConfig,
     enabled: c_int,
 ) -> c_int {
@@ -278,6 +376,15 @@ pub unsafe extern "C" fn web2md_config_set_render_timeout_secs(
     config: *mut Web2MdConfig,
     seconds: u64,
 ) -> c_int {
+    match guard(|| unsafe { web2md_config_set_render_timeout_secs_impl(config, seconds) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_set_render_timeout_secs_impl(
+    config: *mut Web2MdConfig,
+    seconds: u64,
+) -> c_int {
     update_config(config, |c| c.render_timeout = Duration::from_secs(seconds))
 }
 
@@ -287,12 +394,27 @@ pub unsafe extern "C" fn web2md_config_set_quiet_period_ms(
     config: *mut Web2MdConfig,
     millis: u64,
 ) -> c_int {
+    match guard(|| unsafe { web2md_config_set_quiet_period_ms_impl(config, millis) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_set_quiet_period_ms_impl(config: *mut Web2MdConfig, millis: u64) -> c_int {
     update_config(config, |c| c.quiet_period = Duration::from_millis(millis))
 }
 
 /// Set the user-agent string used for HTTP requests.
 #[no_mangle]
 pub unsafe extern "C" fn web2md_config_set_user_agent(
+    config: *mut Web2MdConfig,
+    user_agent: *const c_char,
+) -> c_int {
+    match guard(|| unsafe { web2md_config_set_user_agent_impl(config, user_agent) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_set_user_agent_impl(
     config: *mut Web2MdConfig,
     user_agent: *const c_char,
 ) -> c_int {
@@ -306,12 +428,27 @@ pub unsafe extern "C" fn web2md_config_set_user_agent(
 /// Clear the user-agent string so requests use the HTTP client's default.
 #[no_mangle]
 pub unsafe extern "C" fn web2md_config_clear_user_agent(config: *mut Web2MdConfig) -> c_int {
+    match guard(|| unsafe { web2md_config_clear_user_agent_impl(config) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_clear_user_agent_impl(config: *mut Web2MdConfig) -> c_int {
     update_config(config, |c| c.user_agent = None)
 }
 
 /// Inject an inline JavaScript snippet before page execution (repeatable).
 #[no_mangle]
 pub unsafe extern "C" fn web2md_config_add_inject_code(
+    config: *mut Web2MdConfig,
+    code: *const c_char,
+) -> c_int {
+    match guard(|| unsafe { web2md_config_add_inject_code_impl(config, code) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_add_inject_code_impl(
     config: *mut Web2MdConfig,
     code: *const c_char,
 ) -> c_int {
@@ -328,6 +465,15 @@ pub unsafe extern "C" fn web2md_config_add_inject_code(
 /// on the device at that time.
 #[no_mangle]
 pub unsafe extern "C" fn web2md_config_add_inject_script(
+    config: *mut Web2MdConfig,
+    path: *const c_char,
+) -> c_int {
+    match guard(|| unsafe { web2md_config_add_inject_script_impl(config, path) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+unsafe fn web2md_config_add_inject_script_impl(
     config: *mut Web2MdConfig,
     path: *const c_char,
 ) -> c_int {
@@ -351,6 +497,12 @@ pub unsafe extern "C" fn web2md_config_add_inject_script(
 /// [`web2md_string_free`].
 #[no_mangle]
 pub unsafe extern "C" fn web2md_resolve_user_agent(spec: *const c_char) -> *mut c_char {
+    match guard(|| unsafe { web2md_resolve_user_agent_impl(spec) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+unsafe fn web2md_resolve_user_agent_impl(spec: *const c_char) -> *mut c_char {
     let spec = match read_c_string(spec) {
         Ok(value) => value,
         Err(error) => return fail(error),
@@ -365,6 +517,12 @@ pub unsafe extern "C" fn web2md_resolve_user_agent(spec: *const c_char) -> *mut 
 /// [`web2md_string_free`].
 #[no_mangle]
 pub extern "C" fn web2md_user_agent_presets() -> *mut c_char {
+    match guard(|| web2md_user_agent_presets_impl()) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+fn web2md_user_agent_presets_impl() -> *mut c_char {
     let mut output = String::new();
     for (name, agent) in user_agent::UA_PRESETS {
         output.push_str(name);
@@ -391,6 +549,12 @@ pub unsafe extern "C" fn web2md_html_to_markdown(
     html: *const c_char,
     with_images: c_int,
 ) -> *mut c_char {
+    match guard(|| unsafe { web2md_html_to_markdown_impl(html, with_images) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+unsafe fn web2md_html_to_markdown_impl(html: *const c_char, with_images: c_int) -> *mut c_char {
     let html = match read_c_string(html) {
         Ok(value) => value,
         Err(error) => return fail(error),
@@ -407,6 +571,12 @@ pub unsafe extern "C" fn web2md_convert_url(
     url: *const c_char,
     config: *mut Web2MdConfig,
 ) -> *mut c_char {
+    match guard(|| unsafe { web2md_convert_url_impl(url, config) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+unsafe fn web2md_convert_url_impl(url: *const c_char, config: *mut Web2MdConfig) -> *mut c_char {
     let url = match read_c_string(url) {
         Ok(value) => value,
         Err(error) => return fail(error),
@@ -431,6 +601,16 @@ pub unsafe extern "C" fn web2md_convert_url(
 /// [`web2md_string_free`]. On failure returns `NULL` and records an error.
 #[no_mangle]
 pub unsafe extern "C" fn web2md_convert_html(
+    html: *const c_char,
+    url: *const c_char,
+    config: *mut Web2MdConfig,
+) -> *mut c_char {
+    match guard(|| unsafe { web2md_convert_html_impl(html, url, config) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+unsafe fn web2md_convert_html_impl(
     html: *const c_char,
     url: *const c_char,
     config: *mut Web2MdConfig,
@@ -462,6 +642,12 @@ pub unsafe extern "C" fn web2md_fetch_html(
     url: *const c_char,
     config: *mut Web2MdConfig,
 ) -> *mut c_char {
+    match guard(|| unsafe { web2md_fetch_html_impl(url, config) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+unsafe fn web2md_fetch_html_impl(url: *const c_char, config: *mut Web2MdConfig) -> *mut c_char {
     let url = match read_c_string(url) {
         Ok(value) => value,
         Err(error) => return fail(error),
@@ -487,15 +673,30 @@ pub unsafe extern "C" fn web2md_fetch_html(
 /// with [`web2md_page_free`].
 ///
 /// A page is single-use at a time: while one thread is rendering it, other
-/// threads get an "already in use" error instead of blocking.
+/// calls get an "already in use" error instead of blocking.
+///
+/// The handle is also bound to the thread that created it (see the module
+/// documentation for why).
 #[cfg(feature = "js")]
 pub struct Web2MdPage {
     slot: Mutex<Option<crate::page::Page>>,
+    /// Thread that created the page.
+    ///
+    /// `boa_engine::Context` contains `Rc` pointers and is therefore `!Send`.
+    /// A page may only ever be touched from the thread that created it; the
+    /// mutex only serialises access, it does not make moving a page between
+    /// threads sound.
+    owner: std::thread::ThreadId,
 }
 
 #[cfg(feature = "js")]
 unsafe fn take_page(handle: *mut Web2MdPage) -> Result<crate::page::Page, String> {
     let handle = unsafe { handle.as_ref() }.ok_or_else(|| "null page handle".to_string())?;
+    if std::thread::current().id() != handle.owner {
+        return Err(
+            "page handle was created on a different thread; use the same thread".to_string(),
+        );
+    }
     let mut slot = handle
         .slot
         .lock()
@@ -539,6 +740,17 @@ pub unsafe extern "C" fn web2md_page_open(
     html: *const c_char,
     config: *mut Web2MdConfig,
 ) -> *mut Web2MdPage {
+    match guard(|| unsafe { web2md_page_open_impl(url, html, config) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_open_impl(
+    url: *const c_char,
+    html: *const c_char,
+    config: *mut Web2MdConfig,
+) -> *mut Web2MdPage {
     let url = match read_c_string(url) {
         Ok(value) => value,
         Err(error) => return fail(error),
@@ -570,6 +782,7 @@ pub unsafe extern "C" fn web2md_page_open(
     let page = crate::page::Page::new(url, body, config.to_render_config());
     Box::into_raw(Box::new(Web2MdPage {
         slot: Mutex::new(Some(page)),
+        owner: std::thread::current().id(),
     }))
 }
 
@@ -583,6 +796,17 @@ pub unsafe extern "C" fn web2md_page_open_from_html(
     html: *const c_char,
     config: *mut Web2MdConfig,
 ) -> *mut Web2MdPage {
+    match guard(|| unsafe { web2md_page_open_from_html_impl(url, html, config) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_open_from_html_impl(
+    url: *const c_char,
+    html: *const c_char,
+    config: *mut Web2MdConfig,
+) -> *mut Web2MdPage {
     unsafe { web2md_page_open(url, html, config) }
 }
 
@@ -592,9 +816,23 @@ pub unsafe extern "C" fn web2md_page_open_from_html(
 #[cfg(feature = "js")]
 #[no_mangle]
 pub unsafe extern "C" fn web2md_page_free(page: *mut Web2MdPage) {
-    if !page.is_null() {
-        drop(Box::from_raw(page));
+    match guard(|| unsafe { web2md_page_free_impl(page) }) {
+        Ok(value) => value,
+        Err(message) => {
+            set_last_error(message);
+        }
     }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_free_impl(page: *mut Web2MdPage) {
+    if page.is_null() {
+        return;
+    }
+    if std::thread::current().id() != unsafe { (*page).owner } {
+        set_last_error("page handle was created on a different thread; close it there");
+        return;
+    }
+    drop(Box::from_raw(page));
 }
 
 /// Run the page through its render lifecycle (inline scripts, timers, external
@@ -604,6 +842,13 @@ pub unsafe extern "C" fn web2md_page_free(page: *mut Web2MdPage) {
 #[cfg(feature = "js")]
 #[no_mangle]
 pub unsafe extern "C" fn web2md_page_render(handle: *mut Web2MdPage) -> c_int {
+    match guard(|| unsafe { web2md_page_render_impl(handle) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_render_impl(handle: *mut Web2MdPage) -> c_int {
     let mut page = match unsafe { take_page(handle) } {
         Ok(page) => page,
         Err(error) => return fail_int(error),
@@ -622,6 +867,13 @@ pub unsafe extern "C" fn web2md_page_render(handle: *mut Web2MdPage) -> c_int {
 #[cfg(feature = "js")]
 #[no_mangle]
 pub unsafe extern "C" fn web2md_page_render_now(page: *mut Web2MdPage) -> *mut c_char {
+    match guard(|| unsafe { web2md_page_render_now_impl(page) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_render_now_impl(page: *mut Web2MdPage) -> *mut c_char {
     match with_page(page, |p| Ok(p.render_now())) {
         Ok(html) => into_raw_string(html),
         Err(error) => fail(error),
@@ -632,6 +884,13 @@ pub unsafe extern "C" fn web2md_page_render_now(page: *mut Web2MdPage) -> *mut c
 #[cfg(feature = "js")]
 #[no_mangle]
 pub unsafe extern "C" fn web2md_page_markdown(page: *mut Web2MdPage) -> *mut c_char {
+    match guard(|| unsafe { web2md_page_markdown_impl(page) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_markdown_impl(page: *mut Web2MdPage) -> *mut c_char {
     match with_page(page, |p| Ok(p.to_markdown())) {
         Ok(markdown) => into_raw_string(markdown),
         Err(error) => fail(error),
@@ -642,6 +901,13 @@ pub unsafe extern "C" fn web2md_page_markdown(page: *mut Web2MdPage) -> *mut c_c
 #[cfg(feature = "js")]
 #[no_mangle]
 pub unsafe extern "C" fn web2md_page_html(page: *mut Web2MdPage) -> *mut c_char {
+    match guard(|| unsafe { web2md_page_html_impl(page) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_html_impl(page: *mut Web2MdPage) -> *mut c_char {
     match with_page(page, |p| Ok(p.html().to_string())) {
         Ok(html) => into_raw_string(html),
         Err(error) => fail(error),
@@ -657,6 +923,13 @@ pub unsafe extern "C" fn web2md_page_eval(
     page: *mut Web2MdPage,
     script: *const c_char,
 ) -> *mut c_char {
+    match guard(|| unsafe { web2md_page_eval_impl(page, script) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_eval_impl(page: *mut Web2MdPage, script: *const c_char) -> *mut c_char {
     let script = match read_c_string(script) {
         Ok(value) => value,
         Err(error) => return fail(error),
@@ -676,6 +949,13 @@ pub unsafe extern "C" fn web2md_page_execute(
     page: *mut Web2MdPage,
     script: *const c_char,
 ) -> c_int {
+    match guard(|| unsafe { web2md_page_execute_impl(page, script) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_execute_impl(page: *mut Web2MdPage, script: *const c_char) -> c_int {
     let script = match read_c_string(script) {
         Ok(value) => value,
         Err(error) => return fail_int(error),
@@ -690,6 +970,13 @@ pub unsafe extern "C" fn web2md_page_execute(
 #[cfg(feature = "js")]
 #[no_mangle]
 pub unsafe extern "C" fn web2md_page_id(page: *mut Web2MdPage) -> *mut c_char {
+    match guard(|| unsafe { web2md_page_id_impl(page) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_id_impl(page: *mut Web2MdPage) -> *mut c_char {
     match with_page(page, |p| Ok(p.id().to_string())) {
         Ok(value) => into_raw_string(value),
         Err(error) => fail(error),
@@ -700,6 +987,13 @@ pub unsafe extern "C" fn web2md_page_id(page: *mut Web2MdPage) -> *mut c_char {
 #[cfg(feature = "js")]
 #[no_mangle]
 pub unsafe extern "C" fn web2md_page_url(page: *mut Web2MdPage) -> *mut c_char {
+    match guard(|| unsafe { web2md_page_url_impl(page) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_url_impl(page: *mut Web2MdPage) -> *mut c_char {
     match with_page(page, |p| Ok(p.url().to_string())) {
         Ok(value) => into_raw_string(value),
         Err(error) => fail(error),
@@ -718,6 +1012,13 @@ pub unsafe extern "C" fn web2md_page_url(page: *mut Web2MdPage) -> *mut c_char {
 #[cfg(feature = "js")]
 #[no_mangle]
 pub unsafe extern "C" fn web2md_page_state(page: *mut Web2MdPage) -> c_int {
+    match guard(|| unsafe { web2md_page_state_impl(page) }) {
+        Ok(value) => value,
+        Err(message) => fail_int(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_state_impl(page: *mut Web2MdPage) -> c_int {
     match with_page(page, |p| Ok(p.state() as c_int)) {
         Ok(state) => state,
         Err(error) => fail_int(error),
@@ -728,8 +1029,42 @@ pub unsafe extern "C" fn web2md_page_state(page: *mut Web2MdPage) -> c_int {
 #[cfg(feature = "js")]
 #[no_mangle]
 pub unsafe extern "C" fn web2md_page_errors(page: *mut Web2MdPage) -> *mut c_char {
+    match guard(|| unsafe { web2md_page_errors_impl(page) }) {
+        Ok(value) => value,
+        Err(message) => fail(message),
+    }
+}
+#[cfg(feature = "js")]
+unsafe fn web2md_page_errors_impl(page: *mut Web2MdPage) -> *mut c_char {
     match with_page(page, |p| Ok(p.errors().join("\n"))) {
         Ok(errors) => into_raw_string(errors),
         Err(error) => fail(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guard_passes_values_through() {
+        assert_eq!(guard(|| 42), Ok(42));
+        assert_eq!(guard(|| "hello"), Ok("hello"));
+    }
+
+    #[test]
+    fn guard_turns_a_panic_into_an_error() {
+        let result = guard(|| -> i32 { panic!("intentional test panic") });
+        let message = result.expect_err("a panic must become an error");
+        assert!(
+            message.contains("intentional test panic"),
+            "unexpected message: {message:?}"
+        );
+    }
+
+    #[test]
+    fn guard_handles_non_string_panics() {
+        let result = guard(|| -> i32 { std::panic::panic_any(42) });
+        assert!(result.is_err());
     }
 }

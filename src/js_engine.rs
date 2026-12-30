@@ -80,19 +80,19 @@ impl JsEngine {
 
     /// Set the base URL for resolving relative URLs.
     pub fn set_base_url(&mut self, url: &str) {
-        let mut base = BASE_URL.lock().unwrap();
+        let mut base = BASE_URL.lock().unwrap_or_else(|e| e.into_inner());
         *base = url.to_string();
     }
 
     /// Set the user agent used for HTTP requests.
     pub fn set_user_agent(&mut self, ua: &str) {
-        let mut current = USER_AGENT.lock().unwrap();
+        let mut current = USER_AGENT.lock().unwrap_or_else(|e| e.into_inner());
         *current = ua.to_string();
     }
 
     /// Clear the cookie jar.
     pub fn clear_cookies() {
-        let mut jar = COOKIE_JAR.lock().unwrap();
+        let mut jar = COOKIE_JAR.lock().unwrap_or_else(|e| e.into_inner());
         jar.clear();
     }
 
@@ -216,7 +216,7 @@ impl JsEngine {
             }
 
             // Get base URL
-            let base_url = BASE_URL.lock().unwrap().clone();
+            let base_url = BASE_URL.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
             // Resolve URL
             let resolved_url = if url.starts_with("http://") || url.starts_with("https://") {
@@ -231,7 +231,7 @@ impl JsEngine {
 
             // Build cookie header
             let cookie_header = {
-                let jar = COOKIE_JAR.lock().unwrap();
+                let jar = COOKIE_JAR.lock().unwrap_or_else(|e| e.into_inner());
                 let mut cookies = Vec::new();
                 for (name, value) in jar.iter() {
                     cookies.push(format!("{}={}", name, value));
@@ -244,7 +244,7 @@ impl JsEngine {
             if !cookie_header.is_empty() {
                 request = request.header("Cookie", &cookie_header);
             }
-            let ua = USER_AGENT.lock().unwrap().clone();
+            let ua = USER_AGENT.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !ua.is_empty() {
                 request = request.header("User-Agent", &ua);
             }
@@ -263,7 +263,7 @@ impl JsEngine {
                                 let name = &trimmed[..eq_pos];
                                 let value = &trimmed[eq_pos + 1..];
                                 if !name.is_empty() && !value.is_empty() && !value.contains('=') {
-                                    let mut jar = COOKIE_JAR.lock().unwrap();
+                                    let mut jar = COOKIE_JAR.lock().unwrap_or_else(|e| e.into_inner());
                                     jar.insert(name.to_string(), value.to_string());
                                 }
                             }

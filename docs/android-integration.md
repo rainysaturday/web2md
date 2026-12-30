@@ -96,12 +96,24 @@ catches a renamed method or a missing export.
   `web2md_clear_error`.
 * Handles must be released with the matching `*_free` function and must not be
   used afterwards. The Kotlin wrapper enforces this with `close()`.
+* **Page handles are bound to the thread that created them.** A page contains a
+  `boa_engine::Context`, which uses `Rc` pointers and is therefore `!Send`.
+  Moving a page to another thread is undefined behaviour, so the C ABI rejects
+  cross-thread calls with an error (`"page handle was created on a different
+  thread"`). The Kotlin wrapper guarantees this by routing every native call
+  through a single worker thread.
 * Calls are blocking. The async core is driven by a shared tokio runtime; never
   call the bindings from the main thread.
-* A panic inside the Rust code cannot unwind across the `extern "C"` boundary —
-  Rust aborts the process instead. (The `mobile-release` profile therefore does
-  not set `panic = "abort"`, because the precompiled Android standard library
-  does not ship a `panic_abort` runtime.)
+* **A panic in the Rust code is caught at the FFI boundary.** Every exported
+  function runs its body through `guard` (`std::panic::catch_unwind`), so a
+  panic is reported as an error message instead of unwinding across the
+  `extern "C"` boundary, which would abort the process. A panic therefore
+  surfaces as `Web2MdException` in Kotlin rather than a native crash.
+* **Native calls run on a thread with a 16 MB stack.** Android gives Java
+  threads a small stack (around 1 MB), which is not enough for the JavaScript
+  engine and the HTML parser; a stack overflow there is a native crash that no
+  Rust panic handler can catch. `NativeExecutor` runs every call on a dedicated
+  thread with a 16 MB stack.
 
 ## Testing without a device
 

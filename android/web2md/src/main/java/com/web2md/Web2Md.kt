@@ -21,9 +21,16 @@ object Web2Md {
         System.loadLibrary("web2md")
     }
 
+    /**
+     * Runs [block] on the dedicated native worker thread.
+     *
+     * See [NativeExecutor] for why every native call goes through it.
+     */
+    internal fun <T> callNative(block: () -> T): T = NativeExecutor.call(block)
+
     /** Version of the native `web2md` library, for example `"0.1.0"`. */
     val version: String
-        get() = versionNative()
+        get() = NativeExecutor.call { versionNative() }
 
     /**
      * Convert HTML that is already in memory to Markdown.
@@ -31,11 +38,13 @@ object Web2Md {
      * This performs no network access and does not execute JavaScript.
      */
     fun htmlToMarkdown(html: String, withImages: Boolean = false): String =
-        htmlToMarkdownNative(html, withImages)
+        NativeExecutor.call { htmlToMarkdownNative(html, withImages) }
 
     /** Fetch [url] and convert the page to Markdown. */
-    fun convertUrl(url: String, config: Config): String =
-        convertUrlNative(url, config.nativeHandle)
+    fun convertUrl(url: String, config: Config): String {
+        val handle = config.nativeHandle
+        return NativeExecutor.call { convertUrlNative(url, handle) }
+    }
 
     /**
      * Convert HTML that is already in memory.
@@ -43,12 +52,16 @@ object Web2Md {
      * [url] is used to resolve relative `<script src>` references. When
      * [Config.enableJs] is on, the page is rendered first.
      */
-    fun convertHtml(html: String, url: String, config: Config): String =
-        convertHtmlNative(html, url, config.nativeHandle)
+    fun convertHtml(html: String, url: String, config: Config): String {
+        val handle = config.nativeHandle
+        return NativeExecutor.call { convertHtmlNative(html, url, handle) }
+    }
 
     /** Download a page without converting it. */
-    fun fetchHtml(url: String, config: Config): String =
-        fetchHtmlNative(url, config.nativeHandle)
+    fun fetchHtml(url: String, config: Config): String {
+        val handle = config.nativeHandle
+        return NativeExecutor.call { fetchHtmlNative(url, handle) }
+    }
 
     // ------------------------------------------------------------------
     // Native entry points. Internal use only — see [Config] and [Page].

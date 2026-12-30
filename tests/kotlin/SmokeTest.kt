@@ -92,6 +92,24 @@ fun main() {
         }
     }
 
+    // A page created on one thread must be usable from another, because every
+    // native call goes through the same worker thread (the native engine keeps
+    // a !Send JavaScript context inside a page).
+    val sharedPage = Page.fromHtml(
+        "https://example.com",
+        "<html><body><p>shared</p></body></html>",
+        Config().enableJs(false),
+    )
+    var fromOtherThread: String? = null
+    val other = Thread { fromOtherThread = sharedPage.markdown }
+    other.start()
+    other.join()
+    check(
+        fromOtherThread?.contains("shared") == true,
+        "page usable from another thread: $fromOtherThread",
+    )
+    sharedPage.close()
+
     // A closed configuration must be rejected by the wrapper.
     val closedConfig = Config()
     closedConfig.close()

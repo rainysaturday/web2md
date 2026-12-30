@@ -83,7 +83,22 @@ The library target is now built as both `rlib` (CLI, Rust consumers) and
 - All of them pass, as does `cargo test` for every feature combination
   (`default`, `--no-default-features`, `js`, `daemon`, `ffi`, `ffi,js`, `jni`).
 
-### AC-007-8: Backward compatibility
+### AC-007-8: Crash resistance
+- Every exported C ABI function runs its body through `guard`
+  (`std::panic::catch_unwind`), so a panic in the library is reported through
+  `web2md_last_error` instead of unwinding across the `extern "C"` boundary,
+  which would abort the process.
+- A page handle is bound to the thread that created it: the native engine keeps
+  a `!Send` JavaScript context (`boa_engine::Context` uses `Rc`), so moving a
+  page between threads is undefined behaviour. Cross-thread calls are rejected
+  with an error (see `page_handles_are_bound_to_the_creating_thread`).
+- The Kotlin wrapper routes every native call through a single worker thread
+  with a 16 MB stack (`NativeExecutor.kt`), which avoids the small default
+  Java-thread stack on Android and keeps page handles on one thread.
+- Global mutexes in `js_engine` no longer use `lock().unwrap()`; a poisoned lock
+  is recovered instead of panicking.
+
+### AC-007-9: Backward compatibility
 - The CLI and the Rust library API are unchanged.
 - The default feature set (`daemon`, `js`) behaves as before; `ffi` and `jni`
   are opt-in and add no dependencies to a default build.

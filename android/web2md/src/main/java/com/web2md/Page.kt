@@ -38,12 +38,16 @@ class Page private constructor(private var handle: Long) : AutoCloseable {
     companion object {
 
         /** Open a page by URL. The document is fetched from the network. */
-        fun open(url: String, config: Config): Page =
-            Page(Web2Md.pageOpenNative(url, config.nativeHandle))
+        fun open(url: String, config: Config): Page {
+            val handle = config.nativeHandle
+            return Page(Web2Md.callNative { Web2Md.pageOpenNative(url, handle) })
+        }
 
         /** Open a page from HTML that is already in memory. */
-        fun fromHtml(url: String, html: String, config: Config): Page =
-            Page(Web2Md.pageOpenFromHtmlNative(url, html, config.nativeHandle))
+        fun fromHtml(url: String, html: String, config: Config): Page {
+            val handle = config.nativeHandle
+            return Page(Web2Md.callNative { Web2Md.pageOpenFromHtmlNative(url, html, handle) })
+        }
     }
 
     private fun handleOrThrow(): Long {
@@ -53,49 +57,75 @@ class Page private constructor(private var handle: Long) : AutoCloseable {
 
     /** Unique identifier of the page. */
     val id: String
-        get() = Web2Md.pageIdNative(handleOrThrow())
+        get() {
+            val handle = handleOrThrow()
+            return Web2Md.callNative { Web2Md.pageIdNative(handle) }
+        }
 
     /** URL the page was opened with. */
     val url: String
-        get() = Web2Md.pageUrlNative(handleOrThrow())
+        get() {
+            val handle = handleOrThrow()
+            return Web2Md.callNative { Web2Md.pageUrlNative(handle) }
+        }
 
     /** Current HTML of the page (after the DOM bridge applied script changes). */
     val html: String
-        get() = Web2Md.pageHtmlNative(handleOrThrow())
+        get() {
+            val handle = handleOrThrow()
+            return Web2Md.callNative { Web2Md.pageHtmlNative(handle) }
+        }
 
     /** The page rendered as Markdown. */
     val markdown: String
-        get() = Web2Md.pageMarkdownNative(handleOrThrow())
+        get() {
+            val handle = handleOrThrow()
+            return Web2Md.callNative { Web2Md.pageMarkdownNative(handle) }
+        }
 
     /** Lifecycle state of the page. */
     val state: State
-        get() = State.fromCode(Web2Md.pageStateNative(handleOrThrow()))
+        get() {
+            val handle = handleOrThrow()
+            return State.fromCode(Web2Md.callNative { Web2Md.pageStateNative(handle) })
+        }
 
     /** Errors collected while rendering, one per line. Empty when there are none. */
     val errors: String
-        get() = Web2Md.pageErrorsNative(handleOrThrow())
+        get() {
+            val handle = handleOrThrow()
+            return Web2Md.callNative { Web2Md.pageErrorsNative(handle) }
+        }
 
     /** Run the render lifecycle: scripts, timers, then wait for stabilisation. */
     fun render(): Page = apply {
-        Web2Md.pageRenderNative(handleOrThrow())
+        val handle = handleOrThrow()
+        Web2Md.callNative { Web2Md.pageRenderNative(handle) }
     }
 
     /** Capture the current DOM immediately, without waiting for stabilisation. */
-    fun renderNow(): String = Web2Md.pageRenderNowNative(handleOrThrow())
+    fun renderNow(): String {
+        val handle = handleOrThrow()
+        return Web2Md.callNative { Web2Md.pageRenderNowNative(handle) }
+    }
 
     /** Evaluate a JavaScript expression in the page's context. */
-    fun eval(script: String): String = Web2Md.pageEvalNative(handleOrThrow(), script)
+    fun eval(script: String): String {
+        val handle = handleOrThrow()
+        return Web2Md.callNative { Web2Md.pageEvalNative(handle, script) }
+    }
 
     /** Execute a JavaScript statement in the page's context. */
     fun execute(script: String) {
-        Web2Md.pageExecuteNative(handleOrThrow(), script)
+        val handle = handleOrThrow()
+        Web2Md.callNative { Web2Md.pageExecuteNative(handle, script) }
     }
 
     /** Release the native handle and the page's JavaScript context. */
     override fun close() {
-        if (handle != 0L) {
-            Web2Md.pageFreeNative(handle)
-            handle = 0L
-        }
+        if (handle == 0L) return
+        val old = handle
+        handle = 0L
+        Web2Md.callNative { Web2Md.pageFreeNative(old) }
     }
 }

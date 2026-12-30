@@ -147,12 +147,21 @@ try {
 
 ## Threading
 
-Native calls are **blocking** by design — the Rust engine is asynchronous but the
-JNI boundary is synchronous. Call them from a background thread
-(`Dispatchers.IO`, a `Thread`, …), never from the main thread.
+Every native call is routed through a single dedicated worker thread with a
+16 MB stack (`NativeExecutor.kt`). Two things depend on that:
 
-A `Page` is single-use at a time: while one thread renders it, calls from other
-threads throw instead of blocking.
+* **Stack size.** Android gives Java threads a small stack (around 1 MB), which
+  is not enough for the JavaScript engine and the HTML parser. A stack overflow
+  there is a native crash.
+* **Thread affinity.** A `Page` handle is bound to the thread that created it,
+  because the native engine keeps a `!Send` JavaScript context inside it. The
+  worker thread guarantees this; calling a page from a different thread throws
+  instead of corrupting memory.
+
+Calls are also **blocking** and serialised. You can call the API from any
+thread, including the main thread, but the call itself will block until the
+conversion finishes — use a background thread (`Dispatchers.IO`, a `Thread`, …)
+for anything that might take noticeable time.
 
 ## How the bindings are wired
 
